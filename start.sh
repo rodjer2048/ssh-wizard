@@ -247,6 +247,57 @@ show_alias_block() {
   say "    IdentitiesOnly yes"
 }
 
+expand_identity_path() {
+  _eip_path="$1"
+  case "$_eip_path" in
+    "~/"*) printf '%s/%s' "$HOME" "${_eip_path#~/}" ;;
+    *) printf '%s' "$_eip_path" ;;
+  esac
+}
+
+remove_alias_block() {
+  _rab_alias="$1"
+  [ -f "$SSH_CONFIG" ] || return 0
+  _tmp="${SSH_CONFIG}.ssh-setup.tmp"
+  awk -v alias="$_rab_alias" '
+    $0 ~ /^# ssh-setup:/ {
+      pending = $0
+      next
+    }
+    $1 == "Host" {
+      inblock = 0
+      for (i = 2; i <= NF; i++) if ($i == alias) inblock = 1
+      if (inblock) {
+        pending = ""
+        next
+      }
+    }
+    pending != "" {
+      print pending
+      pending = ""
+    }
+    inblock && $1 ~ /^(Host|Match)$/ { inblock = 0 }
+    inblock { next }
+    { print }
+    END {
+      if (pending != "") print pending
+    }
+  ' "$SSH_CONFIG" > "$_tmp"
+  mv "$_tmp" "$SSH_CONFIG"
+  chmod 600 "$SSH_CONFIG"
+}
+
+identity_used_by_other_alias() {
+  _iuo_skip="$1"
+  _iuo_identity="$2"
+  for _iuo_alias in $(list_aliases); do
+    [ "$_iuo_alias" = "$_iuo_skip" ] && continue
+    _iuo_other="$(expand_identity_path "$(config_value "$_iuo_alias" IdentityFile)")"
+    [ "$_iuo_other" = "$_iuo_identity" ] && return 0
+  done
+  return 1
+}
+
 # ---------------------------------------------------------------------------
 # Client flows
 # ---------------------------------------------------------------------------
@@ -486,6 +537,111 @@ client_edit_host() {
   pause
 }
 
+client_remove_host() {
+  blank
+  say "Remove host and local keys"
+  say "This deletes the Host alias and the matching local key files."
+  say "The public key on the server is not removed."
+
+  _aliases="$(list_aliases)"
+  if [ -n "$_aliases" ]; then
+    say "$_aliases"
+  else
+    say "No aliases saved yet."
+  fi
+
+  ask "Host alias to remove" ""
+  _alias="$REPLY"
+  valid_alias "$_alias" || { say "Invalid alias."; pause; return 0; }
+
+  _host=""
+  _port=""
+  _identity=""
+  _managed_key="${SSH_DIR}/${_alias}_key"
+
+  if alias_exists "$_alias"; then
+    show_alias_block "$_alias"
+    _host="$(config_value "$_alias" HostName)"
+    _port="$(config_value "$_alias" Port)"
+    _identity="$(expand_identity_path "$(config_value "$_alias" IdentityFile)")"
+  elif [ ! -e "$_managed_key" ] && [ ! -e "${_managed_key}.pub" ]; then
+    say "Unknown alias and no matching key files."
+    pause
+    return 0
+  else
+    say "No Host alias found. Leftover key files exist:"
+  fi
+
+  if [ -z "$_identity" ]; then
+    _identity="$_managed_key"
+  fi
+
+  blank
+  say "Will remove:"
+  if alias_exists "$_alias"; then
+    say "  Host ${_alias} from ${SSH_CONFIG}"
+  fi
+  if [ -e "$_identity" ] || [ -e "${_identity}.pub" ]; then
+    if identity_used_by_other_alias "$_alias" "$_identity"; then
+      say "  Key files kept: ${_identity} is used by another alias"
+      _delete_keys=0
+    else
+      say "  ${_identity}"
+      say "  ${_identity}.pub"
+      _delete_keys=1
+    fi
+  else
+    say "  No local key files found for this alias"
+    _delete_keys=0
+  fi
+  if [ "$_managed_key" != "$_identity" ]; then
+    if [ -e "$_managed_key" ] || [ -e "${_managed_key}.pub" ]; then
+      say "  ${_managed_key}"
+      say "  ${_managed_key}.pub"
+      _delete_managed=1
+    else
+      _delete_managed=0
+    fi
+  else
+    _delete_managed=0
+  fi
+
+  blank
+  ask_yn "Delete this host and its local keys?" "n" || { say "Cancelled."; pause; return 0; }
+
+  if alias_exists "$_alias"; then
+    remove_alias_block "$_alias"
+    say "Removed Host ${_alias}."
+  fi
+
+  if [ "${_delete_keys:-0}" -eq 1 ]; then
+    if have_cmd ssh-add && [ -f "$_identity" ]; then
+      ssh-add -d "$_identity" >/dev/null 2>&1 || true
+    fi
+    rm -f "$_identity" "${_identity}.pub"
+    say "Removed key files for ${_alias}."
+  fi
+  if [ "${_delete_managed:-0}" -eq 1 ]; then
+    if have_cmd ssh-add && [ -f "$_managed_key" ]; then
+      ssh-add -d "$_managed_key" >/dev/null 2>&1 || true
+    fi
+    rm -f "$_managed_key" "${_managed_key}.pub"
+  fi
+
+  if [ -n "$_host" ] && have_cmd ssh-keygen; then
+    ssh-keygen -R "$_host" >/dev/null 2>&1 || true
+    if [ -n "$_port" ] && [ "$_port" != "22" ]; then
+      ssh-keygen -R "[${_host}]:${_port}" >/dev/null 2>&1 || true
+    fi
+    say "Removed matching known_hosts entries for ${_host}."
+  fi
+
+  blank
+  say "You can set up ${_alias} again from Client → Set up a new host."
+  say "On the server, install the new public key. The old public key may still be in authorized_keys."
+  pause
+}
+
 client_verify_hardening() {
   blank
   say "Verify hardening from this computer"
@@ -529,6 +685,7 @@ client_menu() {
     say "2. Edit existing host"
     say "3. Show current hosts"
     say "4. Verify hardening"
+    say "5. Remove host and local keys"
     say "0. Back"
     ask "Select" ""
     case "$REPLY" in
@@ -536,6 +693,7 @@ client_menu() {
       2) client_edit_host ;;
       3) client_show_hosts ;;
       4) client_verify_hardening ;;
+      5) client_remove_host ;;
       0) return 0 ;;
       *) say "Unknown option." ;;
     esac
@@ -631,6 +789,9 @@ read_pubkey() {
   blank
   say "Paste the public key from the client TUI."
   say "It starts with ssh-ed25519. Do not paste a private key."
+  say "A public key is one long line and looks like this:"
+  say "  ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExamplePublicKeyData user@host"
+  say "A private key starts with -----BEGIN OPENSSH PRIVATE KEY----- and must stay on the client."
   ask "Public key" ""
   PUBKEY="$REPLY"
   valid_pubkey "$PUBKEY" || { say "That does not look like a public key."; return 1; }

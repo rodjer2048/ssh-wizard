@@ -9,19 +9,19 @@ Bash is the runtime on purpose: the script needs only `bash` 3.2+ and OpenSSH. N
 On this computer:
 
 ```bash
-sudo bash ssh-setup.sh
+sudo bash start.sh
 ```
 
 Or:
 
 ```bash
-sudo bash ssh-setup.sh --client
+sudo bash start.sh --client
 ```
 
 On the remote server:
 
 ```bash
-sudo bash ssh-setup.sh --server
+sudo bash start.sh --server
 ```
 
 Server mode needs root. If you are not root, the script re-runs itself with `sudo`.
@@ -50,9 +50,11 @@ Server:
 
 Undo hardening: delete the drop-in, run `sshd -t`, reload `ssh` or `sshd`.
 
+To set a host up again, use **Client → Remove host and local keys**. That deletes the alias and local `~/.ssh/<alias>_key` files. Then create the host again and install the new public key on the server.
+
 ## Notes
 
-- Existing keys are never overwritten.
+- Existing keys are never overwritten. Remove the host first if you need to recreate it.
 - The private key is never printed.
 - Connection passwords are not stored; `ssh-copy-id` prompts when needed.
 - The new account password is for `sudo` and console login. After hardening, SSH accepts only the key.
