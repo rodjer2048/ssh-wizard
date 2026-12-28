@@ -57,3 +57,7 @@ Undo hardening: delete the drop-in, run `sshd -t`, reload `ssh` or `sshd`.
 - Connection passwords are not stored; `ssh-copy-id` prompts when needed.
 - The new account password is for `sudo` and console login. After hardening, SSH accepts only the key.
 - SSH Agent is out of scope for v1.
+
+## License
+
+MIT. See [LICENSE](LICENSE). You can use, copy, modify, and distribute this project, including commercially. Keep the copyright notice and license text. The software is provided as is, without warranty.
