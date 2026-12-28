@@ -28,12 +28,14 @@ Server mode needs root. If you are not root, the script re-runs itself with `sud
 
 ## Recommended order
 
-1. Client: set up a new host, install the public key, save the alias, test `ssh -o BatchMode=yes <alias>`.
-2. Server: create a user with your own login and password if needed, install the key.
-3. Challenge 1: from a **new** client window, log in with the key and read `~/.ssh-setup-challenge`.
-4. Server: apply hardening only after Challenge 1.
-5. Client: **Verify hardening**.
-6. Close the original server session only after key login still works and password/root login fail.
+Press Enter to keep the default choice on each question. The program runs the SSH checks itself.
+
+1. On this computer: **This computer** → **Set up a new server connection**.
+2. On the server: **Remote server** → **Quick harden**. Keep that window open.
+3. On this computer: **Get the server check code**, then type that code into the server program.
+4. On the server: allow turning off password and root login.
+5. On this computer: **Check that password login is off**.
+6. Close the server session only after that check passes.
 
 ## What it writes
 
@@ -48,9 +50,9 @@ Server:
 - target user's `~/.ssh/authorized_keys`
 - `/etc/ssh/sshd_config.d/99-hardening.conf`
 
-Undo hardening: delete the drop-in, run `sshd -t`, reload `ssh` or `sshd`.
+To undo hardening, delete `/etc/ssh/sshd_config.d/99-hardening.conf` and reload SSH. Keep a root session open while you do that.
 
-To set a host up again, use **Client → Remove host and local keys**. That deletes the alias and local `~/.ssh/<alias>_key` files. Then create the host again and install the new public key on the server.
+To set a host up again, use **This computer → Remove a server and its keys**. That deletes the alias and local `~/.ssh/<alias>_key` files. Then create the connection again and install the new public key on the server.
 
 ## Notes
 
