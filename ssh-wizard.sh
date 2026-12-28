@@ -1,0 +1,963 @@
+#!/usr/bin/env bash
+# ssh-setup — numbered-menu wizard for SSH keys, Host aliases, and server hardening.
+# Compatible with bash 3.2+ (macOS default) and typical Linux servers.
+# No extra TUI libraries required.
+
+set -eu
+
+SCRIPT_NAME="ssh-setup"
+SSH_DIR="${HOME}/.ssh"
+SSH_CONFIG="${SSH_DIR}/config"
+HARDENING_DROPIN="/etc/ssh/sshd_config.d/99-hardening.conf"
+SSHD_CONFIG="/etc/ssh/sshd_config"
+
+CHALLENGE1_PASSED=0
+CHALLENGE_CODE=""
+TARGET_USER=""
+TARGET_ALIAS=""
+HARDENING_APPLIED=0
+
+# ---------------------------------------------------------------------------
+# UI helpers
+# ---------------------------------------------------------------------------
+
+say() {
+  printf '%s\n' "$*"
+}
+
+blank() {
+  printf '\n'
+}
+
+pause() {
+  blank
+  printf 'Press Enter to continue...'
+  # shellcheck disable=SC2034
+  IFS= read -r _pause_unused || true
+}
+
+ask() {
+  _ask_prompt="$1"
+  _ask_default="${2-}"
+  if [ -n "$_ask_default" ]; then
+    printf '%s [%s]: ' "$_ask_prompt" "$_ask_default"
+  else
+    printf '%s: ' "$_ask_prompt"
+  fi
+  IFS= read -r _ask_value || true
+  if [ -z "$_ask_value" ] && [ -n "$_ask_default" ]; then
+    _ask_value="$_ask_default"
+  fi
+  REPLY="$_ask_value"
+}
+
+ask_secret() {
+  _ask_prompt="$1"
+  printf '%s: ' "$_ask_prompt"
+  IFS= read -r -s REPLY || true
+  printf '\n'
+}
+
+ask_yn() {
+  _yn_prompt="$1"
+  _yn_default="${2:-y}"
+  while :; do
+    if [ "$_yn_default" = "y" ]; then
+      printf '%s [Y/n]: ' "$_yn_prompt"
+    else
+      printf '%s [y/N]: ' "$_yn_prompt"
+    fi
+    IFS= read -r _yn_value || true
+    if [ -z "$_yn_value" ]; then
+      _yn_value="$_yn_default"
+    fi
+    case "$_yn_value" in
+      y|Y|yes|YES) return 0 ;;
+      n|N|no|NO) return 1 ;;
+    esac
+    say "Please answer y or n."
+  done
+}
+
+banner() {
+  blank
+  say "========================================"
+  say "  $SCRIPT_NAME"
+  say "========================================"
+}
+
+die() {
+  say "Error: $*"
+  exit 1
+}
+
+need_cmd() {
+  command -v "$1" >/dev/null 2>&1 || die "Required command not found: $1"
+}
+
+have_cmd() {
+  command -v "$1" >/dev/null 2>&1
+}
+
+is_root() {
+  [ "$(id -u)" -eq 0 ]
+}
+
+file_mode() {
+  _mode_path="$1"
+  if stat -c '%a' "$_mode_path" >/dev/null 2>&1; then
+    stat -c '%a' "$_mode_path"
+  else
+    stat -f '%OLp' "$_mode_path"
+  fi
+}
+
+tolower() {
+  printf '%s' "$1" | tr '[:upper:]' '[:lower:]'
+}
+
+valid_alias() {
+  printf '%s' "$1" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._-]*$'
+}
+
+valid_login() {
+  _login="$1"
+  [ "$_login" != "root" ] || return 1
+  printf '%s' "$_login" | grep -Eq '^[a-z_][a-z0-9_-]*$'
+}
+
+valid_pubkey() {
+  printf '%s' "$1" | grep -Eq '^(ssh-(ed25519|rsa)|ecdsa-sha2-nistp(256|384|521)|sk-ssh-ed25519@openssh.com|sk-ecdsa-sha2-nistp256@openssh.com) [A-Za-z0-9+/=]+'
+}
+
+random_code() {
+  _rand="$(dd if=/dev/urandom bs=2 count=1 2>/dev/null | od -An -tx1 | tr -d ' \n')"
+  _rand="$(printf '%s' "$_rand" | tr '[:lower:]' '[:upper:]')"
+  printf 'SSH-OK-%s' "$_rand"
+}
+
+ensure_ssh_dir() {
+  mkdir -p "$SSH_DIR"
+  chmod 700 "$SSH_DIR"
+}
+
+# ---------------------------------------------------------------------------
+# Client: ~/.ssh/config
+# ---------------------------------------------------------------------------
+
+alias_exists() {
+  _alias="$1"
+  [ -f "$SSH_CONFIG" ] || return 1
+  grep -Eq "^Host[[:space:]]+${_alias}([[:space:]]|$)" "$SSH_CONFIG"
+}
+
+list_aliases() {
+  [ -f "$SSH_CONFIG" ] || return 0
+  awk '
+    $1 == "Host" {
+      for (i = 2; i <= NF; i++) {
+        if ($i !~ /[*?]/) print $i
+      }
+    }
+  ' "$SSH_CONFIG"
+}
+
+config_value() {
+  _cv_alias="$1"
+  _cv_key="$2"
+  [ -f "$SSH_CONFIG" ] || return 0
+  awk -v alias="$_cv_alias" -v key="$_cv_key" '
+    $1 == "Host" {
+      inblock = 0
+      for (i = 2; i <= NF; i++) if ($i == alias) inblock = 1
+      next
+    }
+    inblock && tolower($1) == tolower(key) {
+      $1 = ""
+      sub(/^[[:space:]]+/, "")
+      print
+      exit
+    }
+  ' "$SSH_CONFIG"
+}
+
+write_alias_block() {
+  _wa_alias="$1"
+  _wa_host="$2"
+  _wa_user="$3"
+  _wa_port="$4"
+  _wa_identity="$5"
+  _wa_comment="$6"
+
+  ensure_ssh_dir
+  touch "$SSH_CONFIG"
+  chmod 600 "$SSH_CONFIG"
+
+  _tmp="${SSH_CONFIG}.ssh-setup.tmp"
+  if alias_exists "$_wa_alias"; then
+    awk -v alias="$_wa_alias" '
+      $1 == "Host" {
+        inblock = 0
+        for (i = 2; i <= NF; i++) if ($i == alias) inblock = 1
+        if (inblock) next
+      }
+      inblock && $1 ~ /^(Host|Match)$/ { inblock = 0 }
+      inblock { next }
+      { print }
+    ' "$SSH_CONFIG" > "$_tmp"
+    mv "$_tmp" "$SSH_CONFIG"
+  fi
+
+  {
+    printf '\n'
+    if [ -n "$_wa_comment" ]; then
+      printf '# ssh-setup: %s\n' "$_wa_comment"
+    else
+      printf '# ssh-setup: %s\n' "$_wa_alias"
+    fi
+    printf 'Host %s\n' "$_wa_alias"
+    printf '    HostName %s\n' "$_wa_host"
+    printf '    User %s\n' "$_wa_user"
+    printf '    Port %s\n' "$_wa_port"
+    printf '    IdentityFile %s\n' "$_wa_identity"
+    printf '    IdentitiesOnly yes\n'
+  } >> "$SSH_CONFIG"
+  chmod 600 "$SSH_CONFIG"
+}
+
+update_alias_user() {
+  _uu_alias="$1"
+  _uu_user="$2"
+  _uu_host="$(config_value "$_uu_alias" HostName)"
+  _uu_port="$(config_value "$_uu_alias" Port)"
+  _uu_identity="$(config_value "$_uu_alias" IdentityFile)"
+  [ -n "$_uu_host" ] || return 1
+  [ -n "$_uu_port" ] || _uu_port="22"
+  [ -n "$_uu_identity" ] || return 1
+  write_alias_block "$_uu_alias" "$_uu_host" "$_uu_user" "$_uu_port" "$_uu_identity" "$_uu_alias"
+}
+
+show_alias_block() {
+  _sa_alias="$1"
+  say "Host ${_sa_alias}"
+  say "    HostName $(config_value "$_sa_alias" HostName)"
+  say "    User $(config_value "$_sa_alias" User)"
+  say "    Port $(config_value "$_sa_alias" Port)"
+  say "    IdentityFile $(config_value "$_sa_alias" IdentityFile)"
+  say "    IdentitiesOnly yes"
+}
+
+# ---------------------------------------------------------------------------
+# Client flows
+# ---------------------------------------------------------------------------
+
+client_generate_key() {
+  _gk_alias="$1"
+  _gk_passphrase="$2"
+  _gk_key="${SSH_DIR}/${_gk_alias}_key"
+
+  if [ -e "$_gk_key" ] || [ -e "${_gk_key}.pub" ]; then
+    say "Key already exists: ${_gk_key}"
+    say "Refusing to overwrite. Choose another Host alias."
+    return 1
+  fi
+
+  ensure_ssh_dir
+  if [ "$_gk_passphrase" = "yes" ]; then
+    say "ssh-keygen will ask for a passphrase. Empty is allowed but not recommended."
+    ssh-keygen -t ed25519 -C "${USER:-user}-$(hostname)-${_gk_alias}" -f "$_gk_key"
+  else
+    ssh-keygen -t ed25519 -C "${USER:-user}-$(hostname)-${_gk_alias}" -f "$_gk_key" -N ""
+  fi
+  chmod 600 "$_gk_key"
+  chmod 644 "${_gk_key}.pub"
+  KEY_PATH="$_gk_key"
+  PUBKEY="$(cat "${_gk_key}.pub")"
+}
+
+client_install_key() {
+  _ik_alias="$1"
+  _ik_host="$2"
+  _ik_user="$3"
+  _ik_port="$4"
+  _ik_pub="$5"
+
+  blank
+  say "Install the public key on the server"
+  say "1. Copy automatically with password (ssh-copy-id)"
+  say "2. Install with this TUI on the server"
+  say "3. Copy a command to run on the server"
+  say "4. Show manual steps"
+  say "0. Back"
+  ask "Select" "1"
+  case "$REPLY" in
+    1)
+      need_cmd ssh-copy-id
+      say "ssh-copy-id will prompt for the current login password if needed."
+      say "The password is not stored."
+      if ssh-copy-id -i "${SSH_DIR}/${_ik_alias}_key.pub" -p "$_ik_port" "${_ik_user}@${_ik_host}"; then
+        say "Public key installed."
+        return 0
+      fi
+      say "Automatic copy failed. Use another install method."
+      return 1
+      ;;
+    2)
+      blank
+      say "On the server, run this TUI and choose: Remote server"
+      say "Then paste this public key when asked:"
+      blank
+      say "$_ik_pub"
+      blank
+      ask_yn "Is the public key installed on the server now?" "n" || return 1
+      return 0
+      ;;
+    3)
+      blank
+      say "Run this on the server as the target user:"
+      blank
+      say "mkdir -p ~/.ssh && chmod 700 ~/.ssh && grep -qxF '$_ik_pub' ~/.ssh/authorized_keys 2>/dev/null || echo '$_ik_pub' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"
+      blank
+      ask_yn "Did the command succeed?" "n" || return 1
+      return 0
+      ;;
+    4)
+      blank
+      say "1. Create ~/.ssh if needed and chmod 700 ~/.ssh"
+      say "2. Append this public key to ~/.ssh/authorized_keys"
+      say "$_ik_pub"
+      say "3. chmod 600 ~/.ssh/authorized_keys"
+      say "4. Owner must be the login user"
+      blank
+      ask_yn "Are the manual steps done?" "n" || return 1
+      return 0
+      ;;
+    0) return 1 ;;
+    *) say "Unknown option."; return 1 ;;
+  esac
+}
+
+client_test_key() {
+  _tk_alias="$1"
+  _tk_key="${SSH_DIR}/${_tk_alias}_key"
+
+  blank
+  say "Test key login"
+  say "ssh -o BatchMode=yes ${_tk_alias}"
+  say "BatchMode refuses password prompts. A password success does not count."
+
+  if ssh -o BatchMode=yes -o ConnectTimeout=10 "$_tk_alias" "echo key-login-ok" >/dev/null 2>&1; then
+    say "Key login works."
+    return 0
+  fi
+
+  say "BatchMode login failed."
+  if [ -f "$_tk_key" ] && ask_yn "Unlock the key with ssh-add and retry?" "y"; then
+    ssh-add "$_tk_key" || true
+    if ssh -o BatchMode=yes -o ConnectTimeout=10 "$_tk_alias" "echo key-login-ok" >/dev/null 2>&1; then
+      say "Key login works."
+      return 0
+    fi
+  fi
+
+  say "Fix the key, permissions, User, or alias, then test again."
+  say "Password login is still available. Do not disable passwords yet."
+  return 1
+}
+
+client_test_password_rejected() {
+  _tp_alias="$1"
+  _tp_out="$(ssh -v -o PreferredAuthentications=password -o PubkeyAuthentication=no -o BatchMode=yes -o ConnectTimeout=10 "$_tp_alias" "true" 2>&1 || true)"
+  if printf '%s' "$_tp_out" | grep -q 'Permission denied (publickey)'; then
+    return 0
+  fi
+  if printf '%s' "$_tp_out" | grep -qi 'Authentications that can continue:.*password'; then
+    return 1
+  fi
+  printf '%s' "$_tp_out" | grep -q 'Permission denied (publickey)'
+}
+
+client_setup_new_host() {
+  need_cmd ssh-keygen
+  need_cmd ssh
+
+  blank
+  say "New host — connection details"
+  ask "Host alias" ""
+  _alias="$REPLY"
+  valid_alias "$_alias" || { say "Invalid alias."; return 0; }
+  if alias_exists "$_alias"; then
+    say "Alias already exists in ${SSH_CONFIG}."
+    ask_yn "Replace the existing Host block?" "n" || return 0
+  fi
+
+  ask "IP or hostname" ""
+  _host="$REPLY"
+  [ -n "$_host" ] || { say "Host is required."; return 0; }
+
+  ask "Port" "22"
+  _port="$REPLY"
+  ask "User" "root"
+  _user="$REPLY"
+  ask "Description (optional)" "$_alias"
+  _desc="$REPLY"
+
+  if ask_yn "Protect the private key with a passphrase?" "y"; then
+    _pass="yes"
+  else
+    _pass="no"
+  fi
+
+  client_generate_key "$_alias" "$_pass" || return 0
+
+  blank
+  say "Key ready"
+  say "Private key: ${KEY_PATH}"
+  say "Permissions: 700 ~/.ssh, 600 $(basename "$KEY_PATH")"
+  say "Public key — safe to copy:"
+  say "$PUBKEY"
+  say "The private key stays on this computer."
+
+  while :; do
+    if client_install_key "$_alias" "$_host" "$_user" "$_port" "$PUBKEY"; then
+      break
+    fi
+    ask_yn "Try another install method?" "y" || return 0
+  done
+
+  write_alias_block "$_alias" "$_host" "$_user" "$_port" "$KEY_PATH" "$_desc"
+  blank
+  say "Saved Host alias to ${SSH_CONFIG}:"
+  show_alias_block "$_alias"
+
+  if ! client_test_key "$_alias"; then
+    pause
+    return 0
+  fi
+
+  blank
+  say "Key login works for: ssh ${_alias}"
+  say "Do not disable passwords from the client yet."
+  say "Open this TUI on the server. Keep the current server session open."
+  say "If the server creates a new user, update User in this alias before Challenge 1."
+  pause
+}
+
+client_show_hosts() {
+  blank
+  say "Current hosts"
+  _found=0
+  for _alias in $(list_aliases); do
+    _found=1
+    say "${_alias}  $(config_value "$_alias" User)@$(config_value "$_alias" HostName):$(config_value "$_alias" Port)"
+    say "    IdentityFile $(config_value "$_alias" IdentityFile)"
+  done
+  [ "$_found" -eq 1 ] || say "No aliases saved yet."
+  pause
+}
+
+client_edit_host() {
+  blank
+  say "Edit existing host"
+  _aliases="$(list_aliases)"
+  [ -n "$_aliases" ] || { say "No aliases saved yet."; pause; return 0; }
+  say "$_aliases"
+  ask "Host alias to edit" ""
+  _alias="$REPLY"
+  alias_exists "$_alias" || { say "Unknown alias."; pause; return 0; }
+
+  show_alias_block "$_alias"
+  blank
+  ask "HostName" "$(config_value "$_alias" HostName)"
+  _host="$REPLY"
+  ask "User" "$(config_value "$_alias" User)"
+  _user="$REPLY"
+  ask "Port" "$(config_value "$_alias" Port)"
+  _port="$REPLY"
+  ask "IdentityFile" "$(config_value "$_alias" IdentityFile)"
+  _identity="$REPLY"
+
+  write_alias_block "$_alias" "$_host" "$_user" "$_port" "$_identity" "$_alias"
+  say "Updated Host ${_alias}."
+
+  if ask_yn "Test key login now?" "y"; then
+    client_test_key "$_alias" || true
+  fi
+  pause
+}
+
+client_verify_hardening() {
+  blank
+  say "Verify hardening from this computer"
+  _aliases="$(list_aliases)"
+  [ -n "$_aliases" ] || { say "No aliases saved yet."; pause; return 0; }
+  say "$_aliases"
+  ask "Host alias" ""
+  _alias="$REPLY"
+  alias_exists "$_alias" || { say "Unknown alias."; pause; return 0; }
+
+  if client_test_key "$_alias"; then
+    say "Key login still works."
+  else
+    say "Key login failed. Keep the original server session open."
+    pause
+    return 0
+  fi
+
+  if client_test_password_rejected "$_alias"; then
+    say "Password login is rejected."
+  else
+    say "Password login still looks possible. Do not close the server session."
+  fi
+
+  _host="$(config_value "$_alias" HostName)"
+  _port="$(config_value "$_alias" Port)"
+  _root_out="$(ssh -v -o BatchMode=yes -o ConnectTimeout=10 -p "$_port" "root@${_host}" "true" 2>&1 || true)"
+  if printf '%s' "$_root_out" | grep -Eq 'Permission denied|Connection closed'; then
+    say "Direct root login is rejected or closed."
+  else
+    say "Root login check was inconclusive. Confirm from a new terminal: ssh root@${_host}"
+  fi
+  pause
+}
+
+client_menu() {
+  while :; do
+    banner
+    say "Client"
+    say "1. Set up a new host"
+    say "2. Edit existing host"
+    say "3. Show current hosts"
+    say "4. Verify hardening"
+    say "0. Back"
+    ask "Select" ""
+    case "$REPLY" in
+      1) client_setup_new_host ;;
+      2) client_edit_host ;;
+      3) client_show_hosts ;;
+      4) client_verify_hardening ;;
+      0) return 0 ;;
+      *) say "Unknown option." ;;
+    esac
+  done
+}
+
+# ---------------------------------------------------------------------------
+# Server helpers
+# ---------------------------------------------------------------------------
+
+require_server_root() {
+  if is_root; then
+    return 0
+  fi
+  if have_cmd sudo; then
+    say "Server setup needs root. Re-running with sudo..."
+    exec sudo -E bash "$0" --server
+  fi
+  die "Run the server wizard as root."
+}
+
+user_home() {
+  _uh_user="$1"
+  if have_cmd getent; then
+    getent passwd "$_uh_user" | awk -F: '{ print $6 }'
+  else
+    awk -F: -v u="$_uh_user" '$1 == u { print $6 }' /etc/passwd
+  fi
+}
+
+sudo_group() {
+  if getent group sudo >/dev/null 2>&1; then
+    printf 'sudo'
+  elif getent group wheel >/dev/null 2>&1; then
+    printf 'wheel'
+  else
+    printf ''
+  fi
+}
+
+detect_ssh_service() {
+  if have_cmd systemctl; then
+    if systemctl list-unit-files ssh.service >/dev/null 2>&1 && systemctl cat ssh.service >/dev/null 2>&1; then
+      printf 'ssh'
+      return 0
+    fi
+    if systemctl list-unit-files sshd.service >/dev/null 2>&1 && systemctl cat sshd.service >/dev/null 2>&1; then
+      printf 'sshd'
+      return 0
+    fi
+  fi
+  if [ -x /etc/init.d/ssh ]; then
+    printf 'ssh'
+  else
+    printf 'sshd'
+  fi
+}
+
+reload_ssh_service() {
+  _svc="$(detect_ssh_service)"
+  say "Detected service: ${_svc}"
+  if have_cmd systemctl; then
+    systemctl reload "$_svc"
+  elif have_cmd service; then
+    service "$_svc" reload
+  else
+    die "Cannot reload SSH service automatically."
+  fi
+}
+
+sshd_include_supported() {
+  [ -f "$SSHD_CONFIG" ] || return 1
+  grep -Eq '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\.d/\*\.conf' "$SSHD_CONFIG"
+}
+
+install_authorized_key() {
+  _iak_user="$1"
+  _iak_key="$2"
+  _iak_home="$(user_home "$_iak_user")"
+  [ -n "$_iak_home" ] || die "Cannot resolve home for ${_iak_user}"
+
+  mkdir -p "${_iak_home}/.ssh"
+  touch "${_iak_home}/.ssh/authorized_keys"
+  if ! grep -qxF "$_iak_key" "${_iak_home}/.ssh/authorized_keys"; then
+    printf '%s\n' "$_iak_key" >> "${_iak_home}/.ssh/authorized_keys"
+  fi
+  chown -R "${_iak_user}:${_iak_user}" "${_iak_home}/.ssh" 2>/dev/null || chown -R "$_iak_user" "${_iak_home}/.ssh"
+  chmod 700 "${_iak_home}/.ssh"
+  chmod 600 "${_iak_home}/.ssh/authorized_keys"
+}
+
+read_pubkey() {
+  blank
+  say "Paste the public key from the client TUI."
+  say "It starts with ssh-ed25519. Do not paste a private key."
+  ask "Public key" ""
+  PUBKEY="$REPLY"
+  valid_pubkey "$PUBKEY" || { say "That does not look like a public key."; return 1; }
+  return 0
+}
+
+create_or_select_user() {
+  blank
+  say "Create a dedicated sudo user? Recommended: yes"
+  if ask_yn "Create a new user" "y"; then
+    while :; do
+      ask "Login" ""
+      _login="$REPLY"
+      if ! valid_login "$_login"; then
+        say "Use a Unix name: lowercase, digits, _ or -, not root."
+        continue
+      fi
+      if id "$_login" >/dev/null 2>&1; then
+        say "User ${_login} already exists."
+        if ask_yn "Use the existing user?" "y"; then
+          TARGET_USER="$_login"
+          return 0
+        fi
+        continue
+      fi
+
+      while :; do
+        ask_secret "Password"
+        _pw1="$REPLY"
+        ask_secret "Confirm password"
+        _pw2="$REPLY"
+        if [ -z "$_pw1" ]; then
+          say "Password is required for sudo and console login."
+          continue
+        fi
+        if [ "$_pw1" != "$_pw2" ]; then
+          say "Passwords do not match."
+          continue
+        fi
+        break
+      done
+
+      if have_cmd useradd; then
+        useradd -m -s /bin/bash "$_login"
+      elif have_cmd adduser; then
+        adduser --disabled-password --gecos "" "$_login"
+      else
+        die "Neither useradd nor adduser is available."
+      fi
+      printf '%s:%s\n' "$_login" "$_pw1" | chpasswd
+      _pw1=""
+      _pw2=""
+
+      if ask_yn "Grant sudo?" "y"; then
+        _grp="$(sudo_group)"
+        [ -n "$_grp" ] || die "Neither sudo nor wheel group exists."
+        usermod -aG "$_grp" "$_login"
+      fi
+
+      TARGET_USER="$_login"
+      blank
+      say "Created user: ${_login}"
+      say "On the client, update the Host alias before Challenge 1:"
+      say "  User ${_login}"
+      say "This account password is for sudo and console login."
+      say "After hardening, SSH still accepts only the key."
+      return 0
+    done
+  fi
+
+  ask "Login user to configure" "${SUDO_USER:-root}"
+  TARGET_USER="$REPLY"
+  id "$TARGET_USER" >/dev/null 2>&1 || { say "Unknown user."; return 1; }
+  return 0
+}
+
+server_install_key_step() {
+  [ -n "$TARGET_USER" ] || { say "Choose a target user first."; return 1; }
+  read_pubkey || return 1
+  install_authorized_key "$TARGET_USER" "$PUBKEY"
+  say "authorized_keys ready for ${TARGET_USER}"
+  say "Permissions: 700 ~/.ssh, 600 authorized_keys"
+  return 0
+}
+
+server_challenge1() {
+  blank
+  say "Challenge 1 — prove key login"
+  say "Keep this window open. On your computer, open a NEW terminal."
+  if [ -n "$TARGET_ALIAS" ]; then
+    say "ssh -o BatchMode=yes ${TARGET_ALIAS}"
+  else
+    say "ssh -o BatchMode=yes <alias>"
+  fi
+  say "If a new user was created, update User in the client alias first."
+  [ -n "$TARGET_USER" ] || { say "Choose a target user first."; return 1; }
+
+  CHALLENGE_CODE="$(random_code)"
+  _ch_home="$(user_home "$TARGET_USER")"
+  _ch_file="${_ch_home}/.ssh-setup-challenge"
+  printf '%s\n' "$CHALLENGE_CODE" > "$_ch_file"
+  chown "${TARGET_USER}:${TARGET_USER}" "$_ch_file" 2>/dev/null || chown "$TARGET_USER" "$_ch_file"
+  chmod 600 "$_ch_file"
+
+  blank
+  say "After the new window logs in with the key, run:"
+  say "  cat ~/.ssh-setup-challenge"
+  say "Then type that code here. A plain yes is not accepted."
+  ask "Enter the one-time code" ""
+  rm -f "$_ch_file"
+  if [ "$REPLY" = "$CHALLENGE_CODE" ]; then
+    CHALLENGE1_PASSED=1
+    say "Challenge 1 accepted."
+    return 0
+  fi
+  say "Challenge 1 rejected: code mismatch."
+  CHALLENGE1_PASSED=0
+  return 1
+}
+
+write_hardening_config() {
+  _content="$(cat <<'EOF'
+# Generated by ssh-setup. Remove this file and reload ssh/sshd to undo.
+PermitRootLogin no
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PubkeyAuthentication yes
+EOF
+)"
+
+  if sshd_include_supported; then
+    mkdir -p /etc/ssh/sshd_config.d
+    printf '%s\n' "$_content" > "$HARDENING_DROPIN"
+    chmod 644 "$HARDENING_DROPIN"
+    say "Wrote ${HARDENING_DROPIN}"
+  else
+    _bak="${SSHD_CONFIG}.bak.ssh-setup.$(date +%Y%m%d%H%M%S)"
+    cp "$SSHD_CONFIG" "$_bak"
+    say "No sshd_config.d Include found. Backup: ${_bak}"
+    mkdir -p /etc/ssh/sshd_config.d
+    printf '%s\n' "$_content" > "$HARDENING_DROPIN"
+    chmod 644 "$HARDENING_DROPIN"
+    printf '\nInclude /etc/ssh/sshd_config.d/*.conf\n' >> "$SSHD_CONFIG"
+    say "Added Include and wrote ${HARDENING_DROPIN}"
+  fi
+}
+
+server_apply_hardening() {
+  if [ "$CHALLENGE1_PASSED" -ne 1 ]; then
+    say "Hardening is locked until Challenge 1 passes."
+    return 1
+  fi
+
+  blank
+  say "Apply hardening"
+  say "These rules are server-wide, not per-user:"
+  say "  PermitRootLogin no"
+  say "  PasswordAuthentication no"
+  say "  KbdInteractiveAuthentication no"
+  say "  PubkeyAuthentication yes"
+  ask_yn "Write config, run sshd -t, and reload?" "n" || return 1
+
+  write_hardening_config
+  if ! sshd -t; then
+    say "sshd -t failed. Not reloading."
+    return 1
+  fi
+  say "sshd -t: syntax ok"
+  reload_ssh_service
+  HARDENING_APPLIED=1
+  say "SSH service reloaded. Current session should stay open."
+  return 0
+}
+
+server_challenge2() {
+  blank
+  say "Challenge 2 — after hardening"
+  say "On the client, run:"
+  if [ -n "$TARGET_ALIAS" ]; then
+    say "  ssh -o BatchMode=yes ${TARGET_ALIAS}"
+    say "  ssh -o PreferredAuthentications=password -o PubkeyAuthentication=no ${TARGET_ALIAS}"
+  else
+    say "  ssh -o BatchMode=yes <alias>"
+    say "  ssh -o PreferredAuthentications=password -o PubkeyAuthentication=no <alias>"
+  fi
+  say "Expected: key login succeeds, password login returns Permission denied (publickey)."
+  say "Direct root login should also fail."
+  blank
+  say "Effective sshd settings:"
+  sshd -T 2>/dev/null | grep -Ei '^(passwordauthentication|permitrootlogin|pubkeyauthentication|kbdinteractiveauthentication) ' || true
+
+  _ok=1
+  ask_yn "Did key login still work from a new client window?" "n" || _ok=0
+  ask_yn "Was password login rejected?" "n" || _ok=0
+  ask_yn "Was direct root login rejected?" "n" || _ok=0
+  if [ "$_ok" -eq 1 ]; then
+    say "Challenge 2 passed. You may close the original server session."
+    return 0
+  fi
+  say "Challenge 2 incomplete. Keep this session open and restore access if needed."
+  say "To undo: remove ${HARDENING_DROPIN}, run sshd -t, then reload the SSH service."
+  return 1
+}
+
+server_audit() {
+  blank
+  say "Audit current SSH access"
+  say "Reload unit: $(detect_ssh_service)"
+  if [ -f "$HARDENING_DROPIN" ]; then
+    say "Drop-in 99-hardening.conf: present"
+  else
+    say "Drop-in 99-hardening.conf: absent"
+  fi
+  if have_cmd sshd; then
+    sshd -T 2>/dev/null | grep -Ei '^(passwordauthentication|permitrootlogin|pubkeyauthentication|kbdinteractiveauthentication) ' || say "sshd -T requires root."
+  fi
+  blank
+  say "Users with authorized_keys:"
+  awk -F: '$3 >= 1000 || $1 == "root" { print $1 ":" $6 }' /etc/passwd | while IFS=: read -r _user _home; do
+    _ak="${_home}/.ssh/authorized_keys"
+    if [ -f "$_ak" ]; then
+      say "  ${_user}  keys=$(grep -cve '^[[:space:]]*$' -e '^#' "$_ak" 2>/dev/null || printf '0')  mode=$(file_mode "$_ak")"
+    fi
+  done
+  pause
+}
+
+server_quick_harden() {
+  ask "Host alias used on the client (optional)" ""
+  TARGET_ALIAS="$REPLY"
+
+  create_or_select_user || return 0
+  server_install_key_step || return 0
+  server_challenge1 || { pause; return 0; }
+  server_apply_hardening || { pause; return 0; }
+  server_challenge2 || true
+  pause
+}
+
+server_manual() {
+  while :; do
+    banner
+    say "Manual steps"
+    say "1. Create a dedicated user"
+    say "2. Install public key"
+    say "3. Challenge 1"
+    if [ "$CHALLENGE1_PASSED" -eq 1 ]; then
+      say "4. Disable password and root login"
+    else
+      say "4. Disable password and root login  [locked]"
+    fi
+    say "5. Challenge 2"
+    say "0. Back"
+    ask "Select" ""
+    case "$REPLY" in
+      1) create_or_select_user || true; pause ;;
+      2) server_install_key_step || true; pause ;;
+      3) server_challenge1 || true; pause ;;
+      4)
+        if [ "$CHALLENGE1_PASSED" -ne 1 ]; then
+          say "Locked until Challenge 1 passes."
+        else
+          server_apply_hardening || true
+        fi
+        pause
+        ;;
+      5)
+        if [ "$HARDENING_APPLIED" -ne 1 ]; then
+          say "Apply hardening first."
+        else
+          server_challenge2 || true
+        fi
+        pause
+        ;;
+      0) return 0 ;;
+      *) say "Unknown option." ;;
+    esac
+  done
+}
+
+server_menu() {
+  require_server_root
+  while :; do
+    banner
+    say "Server"
+    say "1. Quick harden"
+    say "2. Manual steps"
+    say "3. Audit current SSH access"
+    say "0. Back"
+    ask "Select" ""
+    case "$REPLY" in
+      1) server_quick_harden ;;
+      2) server_manual ;;
+      3) server_audit ;;
+      0) return 0 ;;
+      *) say "Unknown option." ;;
+    esac
+  done
+}
+
+usage() {
+  say "Usage: $0 [--client|--server|--help]"
+  say "Numbered-menu wizard for SSH keys and server hardening."
+}
+
+main() {
+  need_cmd ssh
+  case "${1-}" in
+    --help|-h) usage; exit 0 ;;
+    --client) client_menu; exit 0 ;;
+    --server) server_menu; exit 0 ;;
+  esac
+
+  while :; do
+    banner
+    say "Where are you running this?"
+    say "1. This computer (client)"
+    say "2. Remote server"
+    say "0. Exit"
+    ask "Select" ""
+    case "$REPLY" in
+      1) client_menu ;;
+      2) server_menu ;;
+      0) say "Bye."; exit 0 ;;
+      *) say "Unknown option." ;;
+    esac
+  done
+}
+
+main "$@"
