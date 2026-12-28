@@ -140,6 +140,50 @@ have_cmd() {
   command -v "$1" >/dev/null 2>&1
 }
 
+copy_to_clipboard() {
+  _ctc_text="$1"
+  if have_cmd pbcopy; then
+    printf '%s' "$_ctc_text" | pbcopy && return 0
+  fi
+  if have_cmd wl-copy; then
+    printf '%s' "$_ctc_text" | wl-copy && return 0
+  fi
+  if have_cmd xclip; then
+    printf '%s' "$_ctc_text" | xclip -selection clipboard && return 0
+  fi
+  return 1
+}
+
+alias_pubkey() {
+  _ap_alias="$1"
+  _ap_key="$(expand_identity_path "$(config_value "$_ap_alias" IdentityFile)")"
+  [ -n "$_ap_key" ] || _ap_key="${SSH_DIR}/${_ap_alias}_key"
+  if [ -f "${_ap_key}.pub" ]; then
+    cat "${_ap_key}.pub"
+    return 0
+  fi
+  if [ -f "${SSH_DIR}/${_ap_alias}_key.pub" ]; then
+    cat "${SSH_DIR}/${_ap_alias}_key.pub"
+    return 0
+  fi
+  return 1
+}
+
+show_public_key() {
+  _spk_key="$1"
+  blank
+  say "Copy this PUBLIC key. It is one long line:"
+  blank
+  say "$_spk_key"
+  blank
+  say "Do not copy the private key. The private key stays on this computer."
+  if copy_to_clipboard "$_spk_key"; then
+    say "The public key is also copied to the clipboard."
+  else
+    say "Select the line above with the mouse and copy it."
+  fi
+}
+
 is_root() {
   [ "$(id -u)" -eq 0 ]
 }
@@ -385,7 +429,8 @@ client_install_key() {
   case "$REPLY" in
     1)
       need_cmd ssh-copy-id
-      say "The server will ask for the current login password."
+      say "The server will ask for the login password of ${_ik_user}."
+      say "If you just created ${_ik_user} on the server, type that new password."
       say "This program does not store the password."
       if ssh-copy-id -i "${SSH_DIR}/${_ik_alias}_key.pub" -p "$_ik_port" "${_ik_user}@${_ik_host}"; then
         say "Public key installed."
@@ -499,6 +544,7 @@ client_setup_new_host() {
 
   ask "Port" "22"
   _port="$REPLY"
+  hint "If the server program created a user, for example test_user, type that name here."
   ask "Login user on the server" "root"
   _user="$REPLY"
   ask "Description" "$_alias"
@@ -515,6 +561,8 @@ client_setup_new_host() {
   blank
   say "Key created."
   say "The private key stays on this computer and is never shown."
+  show_public_key "$PUBKEY"
+  hint "If the server later asks for a public key, paste this same line there."
 
   while :; do
     if client_install_key "$_alias" "$_host" "$_user" "$_port" "$PUBKEY"; then
@@ -544,14 +592,34 @@ client_setup_new_host() {
 
 client_show_hosts() {
   blank
-  say "Current hosts"
+  say "Saved servers"
   _found=0
   for _alias in $(list_aliases); do
     _found=1
     say "${_alias}  $(config_value "$_alias" User)@$(config_value "$_alias" HostName):$(config_value "$_alias" Port)"
-    say "    IdentityFile $(config_value "$_alias" IdentityFile)"
   done
-  [ "$_found" -eq 1 ] || say "No aliases saved yet."
+  [ "$_found" -eq 1 ] || say "No servers saved yet."
+  pause
+}
+
+client_show_pubkey() {
+  blank
+  say "Show the public key to copy"
+  hint "Use this when the server program asks you to paste a public key."
+  pick_alias "Server number" || { say "No saved servers yet. First choose Set up a new server connection."; pause; return 0; }
+  _alias="$PICKED_ALIAS"
+  _pub="$(alias_pubkey "$_alias" || true)"
+  if [ -z "$_pub" ]; then
+    say "Public key file not found for ${_alias}."
+    pause
+    return 0
+  fi
+  say "Server: ${_alias}"
+  say "Login user: $(config_value "$_alias" User)"
+  say "IP: $(config_value "$_alias" HostName)"
+  show_public_key "$_pub"
+  blank
+  say "Now go back to the server window and paste this public key there."
   pause
 }
 
@@ -757,20 +825,22 @@ client_menu() {
     say "This computer"
     hint "Press Enter to choose the first option."
     say "1. Set up a new server connection"
-    say "2. Get the server check code"
-    say "3. Check that password login is off"
-    say "4. Show saved servers"
-    say "5. Edit a saved server"
-    say "6. Remove a server and its keys"
+    say "2. Show public key to copy"
+    say "3. Get the server check code"
+    say "4. Check that password login is off"
+    say "5. Show saved servers"
+    say "6. Edit a saved server"
+    say "7. Remove a server and its keys"
     say "0. Back"
     ask "Select" "1"
     case "$REPLY" in
       1) client_setup_new_host ;;
-      2) client_get_challenge_code ;;
-      3) client_verify_hardening ;;
-      4) client_show_hosts ;;
-      5) client_edit_host ;;
-      6) client_remove_host ;;
+      2) client_show_pubkey ;;
+      3) client_get_challenge_code ;;
+      4) client_verify_hardening ;;
+      5) client_show_hosts ;;
+      6) client_edit_host ;;
+      7) client_remove_host ;;
       0) return 0 ;;
       *) say "Unknown option." ;;
     esac
@@ -872,14 +942,33 @@ user_has_authorized_keys() {
 
 read_pubkey() {
   blank
-  say "Paste the public key from this program on your computer."
-  say "It is one long line and starts with ssh-ed25519."
-  say "Example:"
+  say "Now paste the PUBLIC key from YOUR computer."
+  say "Do not create a key on the server. The key is created on the computer."
+  blank
+  say "On your computer, do this:"
+  say "  1. Open this same program."
+  say "  2. Choose: This computer"
+  say "  3. If this server is not saved yet:"
+  say "       Choose: Set up a new server connection"
+  say "       Short name: any name, for example test_server"
+  say "       IP: the IP of THIS server"
+  say "       Login user: ${TARGET_USER}"
+  say "       Password: the password you just created for ${TARGET_USER}"
+  say "  4. If this server is already saved:"
+  say "       Choose: Show public key to copy"
+  say "       Select this server"
+  say "       If the saved login user is not ${TARGET_USER}, edit the saved server first"
+  say "  5. Copy the long line that starts with ssh-ed25519"
+  say "  6. Come back to THIS server window"
+  say "  7. Paste that line below and press Enter"
+  blank
+  say "The public key looks like this:"
   say "  ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExamplePublicKeyData user@host"
-  say "Do not paste a private key. A private key starts with -----BEGIN OPENSSH PRIVATE KEY-----."
+  say "Do not paste the private key, the fingerprint, or the picture of the key."
+  blank
   ask "Public key" ""
   PUBKEY="$REPLY"
-  valid_pubkey "$PUBKEY" || { say "That does not look like a public key."; return 1; }
+  valid_pubkey "$PUBKEY" || { say "That does not look like a public key. Copy the line that starts with ssh-ed25519."; return 1; }
   return 0
 }
 
@@ -981,9 +1070,11 @@ create_or_select_user() {
       TARGET_USER="$_login"
       blank
       say "Created user: ${_login}"
-      say "This password is for sudo and the server console."
+      say "Remember these details. You will type them on your computer:"
+      say "  Login user: ${_login}"
+      say "  Password: the password you just entered"
+      say "This password is for sudo, the server console, and the first key copy."
       say "After setup, SSH will accept only the key."
-      say "If your computer still logs in as another user, edit the saved server in this program and change the login user to ${_login}."
       return 0
     done
 }
@@ -1151,6 +1242,7 @@ server_quick_harden() {
   say "Quick harden"
   hint "Press Enter to keep the recommended choice on each question."
   say "Keep this window open until the end."
+  say "You will switch between this server window and the same program on your computer."
   say "You will not need to type SSH commands."
 
   create_or_select_user || { pause; return 0; }

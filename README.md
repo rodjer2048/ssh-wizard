@@ -32,10 +32,11 @@ Press Enter to keep the default choice on each question. The program runs the SS
 
 1. On this computer: **This computer** → **Set up a new server connection**.
 2. On the server: **Remote server** → **Quick harden**. Keep that window open.
-3. On this computer: **Get the server check code**, then type that code into the server program.
-4. On the server: allow turning off password and root login.
-5. On this computer: **Check that password login is off**.
-6. Close the server session only after that check passes.
+3. If the server asks for a public key: on this computer choose **Show public key to copy**, then paste that line into the server window.
+4. On this computer: **Get the server check code**, then type that code into the server program.
+5. On the server: allow turning off password and root login.
+6. On this computer: **Check that password login is off**.
+7. Close the server session only after that check passes.
 
 ## What it writes
 
