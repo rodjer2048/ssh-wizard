@@ -1881,6 +1881,99 @@ EOF
   ok "Public key installed for ${_mik_user}."
 }
 
+pubkey_blob() {
+  printf '%s\n' "$1" | awk 'NF >= 2 { print $1 " " $2; exit }'
+}
+
+root_has_alias_key() {
+  _rhk_alias="$1"
+  _rhk_pub="$(alias_pubkey "$_rhk_alias" || true)"
+  _rhk_blob="$(pubkey_blob "$_rhk_pub")"
+  [ -n "$_rhk_blob" ] || return 1
+  ensure_remote_sudo "$_rhk_alias" || return 1
+  _rhk_out="$(remote_root_stdin "$_rhk_alias" <<EOF
+blob=$(shell_quote "$_rhk_blob")
+ak=/root/.ssh/authorized_keys
+if [ -f "\$ak" ] && awk -v blob="\$blob" 'NF >= 2 && (\$1 " " \$2) == blob { found = 1 } END { exit found ? 0 : 1 }' "\$ak"; then
+  printf 'yes\n'
+else
+  printf 'no\n'
+fi
+EOF
+)" || return 1
+  printf '%s\n' "$_rhk_out" | grep -qx 'yes'
+}
+
+remove_alias_key_from_root() {
+  _rak_alias="$1"
+  _rak_pub="$(alias_pubkey "$_rak_alias" || true)"
+  _rak_blob="$(pubkey_blob "$_rak_pub")"
+  [ -n "$_rak_blob" ] || { bad "Public key for this alias was not found."; return 1; }
+
+  ensure_remote_sudo "$_rak_alias" || return 1
+  remote_root_stdin "$_rak_alias" <<EOF || { bad "Could not remove this computer's key from root."; return 1; }
+blob=$(shell_quote "$_rak_blob")
+ak=/root/.ssh/authorized_keys
+[ -f "\$ak" ] || exit 0
+tmp="\${ak}.ssh-setup.tmp"
+awk -v blob="\$blob" 'NF < 2 || (\$1 " " \$2) != blob { print }' "\$ak" > "\$tmp"
+mv "\$tmp" "\$ak"
+chmod 600 "\$ak"
+EOF
+  ok "Removed this computer's key from root."
+}
+
+offer_remove_root_key() {
+  _orr_alias="$1"
+  _orr_user="$(config_value "$_orr_alias" User)"
+
+  if [ "$_orr_user" = "root" ]; then
+    warn "Keep the root key until this alias logs in as a sudo user."
+    return 0
+  fi
+  if ! client_test_key "$_orr_alias"; then
+    warn "Root key removal is blocked until the new login works."
+    return 1
+  fi
+  if ! ensure_remote_sudo "$_orr_alias"; then
+    warn "Root key removal needs sudo."
+    return 1
+  fi
+  if ! root_has_alias_key "$_orr_alias"; then
+    info "This computer's key is already absent from root."
+    return 0
+  fi
+
+  step "Root key"
+  hint "The new user can already sign in with a key."
+  hint "Keeping the root key is only useful as emergency access."
+  blank
+  menu_item 1 "Remove this computer's key from root" default
+  menu_item 2 "Keep the root key as emergency access"
+  menu_back
+  ask "Select" "1"
+  if is_back "$REPLY" || [ "$REPLY" = "2" ]; then
+    info "Root key kept as emergency access."
+    return 0
+  fi
+  if [ "$REPLY" != "1" ]; then
+    warn "Unknown option. Root key was not removed."
+    return 0
+  fi
+
+  remove_alias_key_from_root "$_orr_alias" || return 1
+  if ! client_test_key "$_orr_alias"; then
+    bad "The new login failed after removing the root key."
+    return 1
+  fi
+  if client_test_key_as_user "$_orr_alias" "root"; then
+    warn "Root still accepts this computer's key."
+    return 1
+  fi
+  ok "Root no longer accepts this computer's key."
+  return 0
+}
+
 manage_create_user() {
   _mcu_alias="$1"
   step "Create a sudo user"
@@ -1948,6 +2041,9 @@ EOF
     ask_yn "Switch this saved connection to ${_login} anyway?" "n" && manage_switch_user "$_mcu_alias" "$_login"
   elif ask_yn "Switch this saved connection to ${_login}?" "y"; then
     manage_switch_user "$_mcu_alias" "$_login"
+  fi
+  if [ "$(config_value "$_mcu_alias" User)" != "root" ]; then
+    offer_remove_root_key "$_mcu_alias" || true
   fi
   pause
 }
@@ -2338,6 +2434,7 @@ EOF
     return 0
   fi
   manage_switch_user "$_scs_alias" "$_login" || return 1
+  offer_remove_root_key "$_scs_alias" || true
   return 0
 }
 
@@ -2644,6 +2741,7 @@ manage_server_menu() {
     menu_item 7 "Apply hardening"
     menu_item 8 "Undo hardening"
     menu_item 9 "Audit SSH access"
+    menu_item 10 "Remove this computer's key from root"
     menu_back
     menu_help
     ask "Select" "1"
@@ -2676,6 +2774,7 @@ manage_server_menu() {
       7) manage_apply_hardening "$_msm_alias" ;;
       8) manage_undo_hardening "$_msm_alias"; pause ;;
       9) audit_alias "$_msm_alias" || true; pause ;;
+      10) offer_remove_root_key "$_msm_alias" || true; pause ;;
       0) REMOTE_SUDO_PASS=""; UI_READY_CLEAR=1; return 0 ;;
       *) unknown ;;
     esac

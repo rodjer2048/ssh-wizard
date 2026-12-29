@@ -53,8 +53,9 @@ First-time setup always starts on this computer.
 3. Wait until the program reports **Key login works**.
 4. Choose **Configure this server now**.
 5. The program asks **Create a separate user?** If yes, it creates the user, installs this computer's public key, switches the alias, and tests the new login.
-6. It then asks **Close SSH password login for the new user, keys only?** and **Close SSH password login for root?** Password login is closed only after the matching key login already works.
-7. The last setup step is an audit. Safe results are green. Any remaining SSH login without a key is red.
+6. It then asks **Remove this computer's key from root?** The recommended choice is to remove it. Keep the root key only as emergency access.
+7. It then asks **Close SSH password login for the new user, keys only?** and **Close SSH password login for root?** Password login is closed only after the matching key login already works.
+8. The last setup step is an audit. Safe results are green. Any remaining SSH login without a key is red.
 
 Later changes use **Manage a saved server**. You do not need to create the connection again.
 
@@ -94,6 +95,7 @@ To set a host up again, use **This computer → Remove a server and its keys**. 
 - The private key is never printed.
 - Connection passwords are not stored; `ssh-copy-id` prompts when needed.
 - The new account password is for `sudo` and console login. After hardening, SSH accepts only the key.
+- Removing the root key deletes only this computer's public key from root. Other keys on root stay in place.
 - SSH Agent is out of scope for this version.
 
 ## License
