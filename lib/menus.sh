@@ -1,4 +1,4 @@
-# Top-level Connect and Setup menus.
+# Top-level Connect, Setup, and Manage servers menus.
 
 client_manage_saved() {
   step "Manage a saved server"
@@ -78,16 +78,16 @@ setup_entry() {
   while :; do
     page "Setup" "Where are you running this program?"
     show_menu_error
-    menu_item 1 "My computer" default
-    hint "    Start here. Set up keys and manage the server from this machine."
+    menu_item 1 "From my computer" default
+    hint "    Start here. Set up keys and a new server connection."
     blank
-    menu_item 2 "VPS"
+    menu_item 2 "On VPS"
     hint "    You are already on the server, usually in the provider console."
     menu_back
     menu_help
     ask "Select" "1"
     case "$REPLY" in
-      1) client_menu ;;
+      1) client_setup_new_host ;;
       2) server_menu ;;
       0) UI_READY_CLEAR=1; return 0 ;;
       *) unknown ;;
@@ -95,26 +95,24 @@ setup_entry() {
   done
 }
 
-client_menu() {
+servers_menu() {
   while :; do
-    page "My computer" "Keys, saved servers, and remote setup from this machine."
+    page "Manage servers" "Saved servers, accounts, hardening, logs, and audit."
     show_menu_error
-    menu_item 1 "Set up a new server connection" default
-    menu_item 2 "Manage a saved server"
-    menu_item 3 "Show saved servers"
-    menu_item 4 "Edit a saved server"
-    menu_item 5 "Remove a server and its keys"
-    menu_item 6 "Audit SSH access"
+    menu_item 1 "Manage a saved server" default
+    menu_item 2 "Show saved servers"
+    menu_item 3 "Edit a saved server"
+    menu_item 4 "Remove a server and its keys"
+    menu_item 5 "Audit SSH access"
     menu_back
     menu_help
     ask "Select" "1"
     case "$REPLY" in
-      1) client_setup_new_host ;;
-      2) client_manage_saved ;;
-      3) client_show_hosts ;;
-      4) client_edit_host ;;
-      5) client_remove_host ;;
-      6) client_audit_menu ;;
+      1) client_manage_saved ;;
+      2) client_show_hosts ;;
+      3) client_edit_host ;;
+      4) client_remove_host ;;
+      5) client_audit_menu ;;
       0) UI_READY_CLEAR=1; return 0 ;;
       *) unknown ;;
     esac

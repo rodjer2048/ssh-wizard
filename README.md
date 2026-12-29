@@ -15,7 +15,8 @@ bash start.sh
 The first screen is:
 
 1. **Connect** — pick a saved server by number and sign in
-2. **Setup** — keys, aliases, and server hardening
+2. **Setup** — keys, aliases, and first-time server hardening
+3. **Manage servers** — saved servers, accounts, hardening, logs, and audit
 
 Quick connect, including a later shell alias or app launcher:
 
@@ -24,7 +25,7 @@ bash start.sh --connect
 bash start.sh --connect test_server_8
 ```
 
-Open setup directly:
+Open setup or server management directly:
 
 ```bash
 bash start.sh --setup
@@ -45,7 +46,7 @@ Press Enter to keep the default choice on each question. Type `0` to go back. Th
 
 First-time setup always starts on this computer.
 
-1. Choose **My computer**, then **Set up a new server connection**. Use **VPS** only when this program is running on the server itself, usually in the provider console. On the VPS you can also paste a public key from your computer into `authorized_keys`.
+1. Choose **Setup** → **From my computer**. Use **On VPS** only when this program is running on the server itself, usually in the provider console. On the VPS you can also paste a public key from your computer into `authorized_keys`.
 2. Choose how you can sign in now:
    - **I have a login and password** — create a key and copy it with the current server password.
    - **I need a public SSH key first** — create a key, paste the public key in the VPS panel, then enter IP, port, and login.
@@ -61,13 +62,15 @@ First-time setup always starts on this computer.
 
 If the saved login is still `root`, setup stops before closing passwords or root SSH. Create a user with sudo first.
 
-Later changes use **Manage a saved server**. You do not need to create the connection again.
+Later changes use **Manage servers** → **Manage a saved server**. You do not need to create the connection again.
 
-**Manage accounts** first asks you to pick an account. The next screen shows that account and only the actions that fit it: change the password, grant or remove sudo, lock or unlock the password, open or close SSH password login, and delete this account. `root` cannot be deleted. The saved login cannot be deleted until the alias is switched to another user. Allowing SSH password login is weaker than key login and is never the recommended default.
+**Manage accounts** first asks you to pick an account. The next screen shows that account and only the actions that fit it: change the password, grant or remove sudo, lock or unlock the password, open or close SSH login, open or close SSH password login, and delete this account. `root` cannot be deleted. The saved login cannot be deleted or closed for SSH until the alias is switched to another user. Opening root SSH login uses keys only. Allowing SSH password login is weaker than key login and is never the recommended default.
 
 **Audit SSH access** is also a separate menu item. It can check one saved server, several servers, or all saved servers at once.
 
-If SSH from this computer no longer works, use the provider console and **VPS** → **Paste a public key** or **Repair access**.
+**Show login logs** opens a menu: successful sign-ins, rejected attempts, all of those logs, and who is signed in on the server right now. Successful logins are green. Rejected attempts are red. Check the current sessions for an unknown user or address.
+
+If SSH from this computer no longer works, use the provider console and **On VPS** → **Paste a public key** or **Repair access**.
 
 Do not start on the server first. Do not turn off passwords before key login works.
 
@@ -84,7 +87,7 @@ Do not start on the server first. Do not turn off passwords before key login wor
 - `lib/audit.sh` — SSH access audit
 - `lib/accounts.sh` — server accounts
 - `lib/server.sh` — repair menu on the VPS
-- `lib/menus.sh` — Connect and Setup screens
+- `lib/menus.sh` — Connect, Setup, and Manage servers screens
 
 ## What it writes
 
@@ -109,13 +112,14 @@ The drop-in name starts with `00` so it is read before cloud-init files such as 
 
 Hardening can close SSH password login and root SSH. The recommended choice is to close both. You can leave either one open. It does not lock account passwords, and it does not stop services on the server.
 
-To open SSH access again, use **Manage a saved server** → **Reopen password and root SSH**, or delete `/etc/ssh/sshd_config.d/00-ssh-setup.conf` and `/etc/ssh/sshd_config.d/01-ssh-setup-accounts.conf` and reload SSH. Keep a working session open while you do that. If key login no longer works, use the provider console and **VPS** → **Paste a public key** or **Repair access**.
+To open SSH access again, use **Manage servers** → **Manage a saved server** → **Reopen password and root SSH**, or delete `/etc/ssh/sshd_config.d/00-ssh-setup.conf` and `/etc/ssh/sshd_config.d/01-ssh-setup-accounts.conf` and reload SSH. Keep a working session open while you do that. If key login no longer works, use the provider console and **On VPS** → **Paste a public key** or **Repair access**.
 
-To set a host up again, use **My computer → Remove a server and its keys**. That deletes the alias and local key files that are not used by another alias. Then create the connection again and install the new public key on the server.
+To set a host up again, use **Manage servers** → **Remove a server and its keys**. That deletes the alias and local key files that are not used by another alias. Then create the connection again and install the new public key on the server.
 
 ## Notes
 
 - Existing keys are never overwritten. Remove the host first if you need to recreate it.
+- If a saved server fingerprint no longer matches, the program explains that the VPS was likely rebuilt. It replaces the saved host key only after you confirm.
 - The private key is never printed.
 - Connection passwords are not stored; `ssh-copy-id` prompts when needed.
 - The new account password is for `sudo` and console login. After hardening, SSH accepts only the key.
@@ -124,7 +128,7 @@ To set a host up again, use **My computer → Remove a server and its keys**. Th
 - Removing the root key deletes only this computer's public key from root. Other keys on root stay in place.
 - Reopen password and root SSH restores the previous SSH settings. It does not put a removed key back into the root account.
 - Account passwords stay in place for `sudo` and the provider console.
-- **Manage accounts** opens one account at a time. If SSH password login is already open, the menu offers to close it. The same is true for sudo and a locked password. Allowing SSH password login is weaker than key login. Closing password SSH for every user removes those allows.
+- **Manage accounts** opens one account at a time. If SSH login is already open, the menu offers to close it. The same is true for sudo, a locked password, and SSH password login. Opening root SSH login keeps it keys only. Allowing SSH password login is weaker than key login. Closing password SSH for every user removes those allows.
 - SSH Agent is out of scope for this version.
 
 ## License

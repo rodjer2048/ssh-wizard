@@ -51,7 +51,7 @@ ssh_setup_load menus.sh
 usage() {
   ui_init
   say "Usage: $0 [--connect [alias]|--setup|--client|--server|--help]"
-  say "Connect to saved SSH servers, or set up keys and aliases."
+  say "Connect to saved SSH servers, set one up, or manage servers."
 }
 
 main() {
@@ -68,21 +68,23 @@ main() {
       exit 0
       ;;
     --setup) setup_entry; exit 0 ;;
-    --client) client_menu; exit 0 ;;
+    --client) servers_menu; exit 0 ;;
     --server) server_menu; exit 0 ;;
   esac
 
   while :; do
-    page "ssh-setup" "Connect to a saved server, or set one up."
+    page "ssh-setup" "Connect to a saved server, set one up, or manage servers."
     show_menu_error
     menu_item 1 "Connect" default
     menu_item 2 "Setup"
+    menu_item 3 "Manage servers"
     menu_back "Exit"
     menu_help
     ask "Select" "1"
     case "$REPLY" in
       1) connect_menu ;;
       2) setup_entry ;;
+      3) servers_menu ;;
       0) blank; ok "Bye."; exit 0 ;;
       *) unknown ;;
     esac

@@ -88,6 +88,12 @@ client_install_key() {
     return 1
   fi
 
+  if ! ensure_known_host "$_ik_host" "$_ik_port"; then
+    bad "The key was not copied."
+    hint "The server host key was not accepted, so the password was not requested."
+    return 1
+  fi
+
   need_cmd ssh-copy-id
   info "The server will ask for the login password of ${_ik_user}."
   hint "This program does not store the password."
@@ -173,48 +179,179 @@ host_is_known() {
   fi
 }
 
+known_hosts_name() {
+  if [ "$2" = "22" ]; then
+    printf '%s' "$1"
+  else
+    printf '[%s]:%s' "$1" "$2"
+  fi
+}
+
+scan_host_keys() {
+  _shk_host="$1"
+  _shk_port="$2"
+  _shk_out="$3"
+  ssh-keyscan -T 8 -p "$_shk_port" "$_shk_host" > "$_shk_out" 2>/dev/null
+  [ -s "$_shk_out" ]
+}
+
+save_host_keys() {
+  _svh_scan="$1"
+  ensure_ssh_dir
+  touch "${SSH_DIR}/known_hosts"
+  cat "$_svh_scan" >> "${SSH_DIR}/known_hosts"
+  chmod 600 "${SSH_DIR}/known_hosts"
+}
+
+forget_host_keys() {
+  _fhk_host="$1"
+  _fhk_port="$2"
+  ssh-keygen -R "$_fhk_host" >/dev/null 2>&1 || true
+  if [ "$_fhk_port" != "22" ]; then
+    ssh-keygen -R "[${_fhk_host}]:${_fhk_port}" >/dev/null 2>&1 || true
+  fi
+}
+
+show_key_fingerprints() {
+  _skf_file="$1"
+  ssh-keygen -lf "$_skf_file" 2>/dev/null | while IFS= read -r _skf_line; do
+    hint "$_skf_line"
+  done
+}
+
+host_identity_state() {
+  _his_host="$1"
+  _his_port="$2"
+  _his_scan="$3"
+  _his_known=""
+  _his_match=0
+  _his_changed=0
+
+  if ! host_is_known "$_his_host" "$_his_port"; then
+    printf 'unknown'
+    return 0
+  fi
+
+  _his_known="$(mktemp "${TMPDIR:-/tmp}/ssh-setup-known.XXXXXX")"
+  ssh-keygen -F "$(known_hosts_name "$_his_host" "$_his_port")" 2>/dev/null | grep -v '^#' > "$_his_known" || true
+  if [ ! -s "$_his_known" ]; then
+    rm -f "$_his_known"
+    printf 'unknown'
+    return 0
+  fi
+
+  while IFS= read -r _his_line; do
+    set -- $_his_line
+    [ -n "${2-}" ] && [ -n "${3-}" ] || continue
+    _his_type="$2"
+    _his_key="$3"
+    _his_now="$(awk -v type="$_his_type" '$2 == type { print $3; exit }' "$_his_scan")"
+    if [ -z "$_his_now" ]; then
+      continue
+    fi
+    if [ "$_his_now" = "$_his_key" ]; then
+      _his_match=1
+    else
+      _his_changed=1
+    fi
+  done < "$_his_known"
+  rm -f "$_his_known"
+
+  if [ "$_his_changed" -eq 1 ] || [ "$_his_match" -eq 0 ]; then
+    printf 'changed'
+  else
+    printf 'match'
+  fi
+}
+
+show_changed_host_key() {
+  _sch_host="$1"
+  _sch_port="$2"
+  _sch_scan="$3"
+  _sch_known=""
+
+  warn_box \
+    "This computer already knows a different SSH identity for ${_sch_host}." \
+    "The saved server fingerprint does not match the server that answered now." \
+    "This often happens after a VPS rebuild or reinstall." \
+    "It can also mean the address now belongs to another machine."
+  blank
+  hint "Old saved fingerprints:"
+  _sch_known="$(mktemp "${TMPDIR:-/tmp}/ssh-setup-known.XXXXXX")"
+  ssh-keygen -F "$(known_hosts_name "$_sch_host" "$_sch_port")" 2>/dev/null | grep -v '^#' > "$_sch_known" || true
+  if [ -s "$_sch_known" ]; then
+    show_key_fingerprints "$_sch_known"
+  fi
+  rm -f "$_sch_known"
+  blank
+  hint "Fingerprints from the server now:"
+  show_key_fingerprints "$_sch_scan"
+}
+
+ensure_known_host() {
+  _ekh_host="$1"
+  _ekh_port="$2"
+  _ekh_scan=""
+  _ekh_state=""
+
+  [ -n "$_ekh_port" ] || _ekh_port="22"
+  _ekh_scan="$(mktemp "${TMPDIR:-/tmp}/ssh-setup-host.XXXXXX")"
+  if ! scan_host_keys "$_ekh_host" "$_ekh_port" "$_ekh_scan"; then
+    rm -f "$_ekh_scan"
+    bad "Could not read the server host key."
+    return 1
+  fi
+
+  _ekh_state="$(host_identity_state "$_ekh_host" "$_ekh_port" "$_ekh_scan")"
+  case "$_ekh_state" in
+    match)
+      rm -f "$_ekh_scan"
+      return 0
+      ;;
+    unknown)
+      step "First connection to ${_ekh_host}"
+      hint "SSH needs you to confirm the server fingerprint before it continues."
+      section "Server fingerprints"
+      show_key_fingerprints "$_ekh_scan"
+      if ! ask_yn "Trust this server and save its host key?" "y"; then
+        rm -f "$_ekh_scan"
+        warn "Host key was not saved."
+        return 1
+      fi
+      save_host_keys "$_ekh_scan"
+      rm -f "$_ekh_scan"
+      ok "Host key saved."
+      return 0
+      ;;
+    changed)
+      show_changed_host_key "$_ekh_host" "$_ekh_port" "$_ekh_scan"
+      blank
+      hint "Replace the saved host key only if this is your server after a rebuild or reinstall."
+      if ! ask_yn "Replace the saved host key for ${_ekh_host} and continue?" "n"; then
+        rm -f "$_ekh_scan"
+        warn "The old host key was kept. Setup stopped."
+        return 1
+      fi
+      forget_host_keys "$_ekh_host" "$_ekh_port"
+      save_host_keys "$_ekh_scan"
+      rm -f "$_ekh_scan"
+      ok "Saved the new host key for ${_ekh_host}."
+      return 0
+      ;;
+  esac
+
+  rm -f "$_ekh_scan"
+  bad "Could not check the server host key."
+  return 1
+}
+
 confirm_new_host_key() {
   _cnh_alias="$1"
   _cnh_host="$(config_value "$_cnh_alias" HostName)"
   _cnh_port="$(config_value "$_cnh_alias" Port)"
   [ -n "$_cnh_host" ] || return 1
   [ -n "$_cnh_port" ] || _cnh_port="22"
-
-  if host_is_known "$_cnh_host" "$_cnh_port"; then
-    return 0
-  fi
-
-  step "First connection to ${_cnh_host}"
-  hint "SSH needs you to confirm the server fingerprint before key login can be tested."
-  _cnh_scan="$(mktemp "${TMPDIR:-/tmp}/ssh-setup-host.XXXXXX")"
-  if ! ssh-keyscan -T 8 -p "$_cnh_port" "$_cnh_host" > "$_cnh_scan" 2>/dev/null; then
-    rm -f "$_cnh_scan"
-    bad "Could not read the server host key."
-    return 1
-  fi
-  if [ ! -s "$_cnh_scan" ]; then
-    rm -f "$_cnh_scan"
-    bad "Could not read the server host key."
-    return 1
-  fi
-
-  section "Server fingerprints"
-  ssh-keygen -lf "$_cnh_scan" | while IFS= read -r _cnh_line; do
-    hint "$_cnh_line"
-  done
-  if ! ask_yn "Trust this server and save its host key?" "y"; then
-    rm -f "$_cnh_scan"
-    warn "Host key was not saved. Key login was not tested."
-    return 1
-  fi
-
-  ensure_ssh_dir
-  touch "${SSH_DIR}/known_hosts"
-  cat "$_cnh_scan" >> "${SSH_DIR}/known_hosts"
-  chmod 600 "${SSH_DIR}/known_hosts"
-  rm -f "$_cnh_scan"
-  ok "Host key saved."
-  return 0
+  ensure_known_host "$_cnh_host" "$_cnh_port"
 }
 
 client_test_key() {
@@ -237,9 +374,8 @@ client_test_key() {
 
   _tk_err="$(ssh -v -o BatchMode=yes -o ConnectTimeout=10 "$_tk_alias" "true" 2>&1 || true)"
   if printf '%s' "$_tk_err" | grep -q 'REMOTE HOST IDENTIFICATION HAS CHANGED'; then
-    bad "Key login failed: the server host key has changed."
-    hint "This often happens after a VPS rebuild. The program will not replace known_hosts by itself."
-    hint "If you rebuilt this server, remove the saved host first, then set it up again."
+    bad "Key login failed: this computer has a different saved identity for this server."
+    hint "This often happens after a VPS rebuild. Confirm the new fingerprint before replacing the saved host key."
     return 1
   fi
   if printf '%s' "$_tk_err" | grep -q 'Permission denied'; then

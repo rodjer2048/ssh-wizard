@@ -34,18 +34,34 @@ awk -F: '$1 == "root" || $3 >= 1000 { print $1 ":" $3 ":" $7 }' /etc/passwd | wh
     [ -n "$keys" ] || keys=0
   fi
   sshpw=unknown
+  sshlogin=unknown
   if command -v sshd >/dev/null 2>&1; then
     ssh_policy="$(sshd -T -C user="$user_name",host=localhost,addr=127.0.0.1 2>/dev/null || true)"
     sshpw="$(printf '%s\n' "$ssh_policy" | awk 'tolower($1)=="passwordauthentication" { print $2; exit }')"
+    pk="$(printf '%s\n' "$ssh_policy" | awk 'tolower($1)=="pubkeyauthentication" { print $2; exit }')"
+    kbd="$(printf '%s\n' "$ssh_policy" | awk 'tolower($1)=="kbdinteractiveauthentication" { print $2; exit }')"
     if [ "$user_name" = root ]; then
       rootlogin="$(printf '%s\n' "$ssh_policy" | awk 'tolower($1)=="permitrootlogin" { print $2; exit }')"
-      if [ "$rootlogin" != yes ]; then
+      if [ "$rootlogin" = no ]; then
+        sshlogin=no
         sshpw=no
+      else
+        sshlogin=yes
+        if [ "$rootlogin" != yes ]; then
+          sshpw=no
+        fi
+      fi
+    else
+      if [ "$pk" = no ] && [ "$sshpw" != yes ] && [ "$kbd" != yes ]; then
+        sshlogin=no
+      else
+        sshlogin=yes
       fi
     fi
   fi
   [ -n "$sshpw" ] || sshpw=unknown
-  printf 'ACCOUNT %s SUDO %s LOCKED %s KEYS %s SSHPW %s\n' "$user_name" "$sudo_flag" "$locked" "$keys" "$sshpw"
+  [ -n "$sshlogin" ] || sshlogin=unknown
+  printf 'ACCOUNT %s SUDO %s LOCKED %s KEYS %s SSHPW %s SSHLOGIN %s\n' "$user_name" "$sudo_flag" "$locked" "$keys" "$sshpw" "$sshlogin"
 done
 EOF
 }
@@ -69,7 +85,7 @@ pick_account() {
     [ "$1" = "ACCOUNT" ] || continue
     _pa_count=$((_pa_count + 1))
     eval "_pa_item_${_pa_count}=\$2"
-    menu_item "$_pa_count" "$2  sudo=$4  locked=$6  keys=$8  sshpw=${10}"
+    menu_item "$_pa_count" "$2  sudo=$4  locked=$6  keys=$8  ssh=${12}  sshpw=${10}"
   done <<EOF
 $_pa_list
 EOF
@@ -102,6 +118,7 @@ load_picked_account_state() {
   ACCOUNT_LOCKED=""
   ACCOUNT_KEYS=""
   ACCOUNT_SSHPW=""
+  ACCOUNT_SSHLOGIN=""
 
   [ -n "${PICKED_ACCOUNT-}" ] || return 1
   _lpas_list="$(remote_account_list "$_lpas_alias" || true)"
@@ -115,6 +132,7 @@ load_picked_account_state() {
       ACCOUNT_LOCKED="$6"
       ACCOUNT_KEYS="$8"
       ACCOUNT_SSHPW="${10}"
+      ACCOUNT_SSHLOGIN="${12}"
       return 0
     fi
   done <<EOF
@@ -238,6 +256,167 @@ EOF
   ok "Password unlocked for ${PICKED_ACCOUNT}."
 }
 
+manage_set_account_ssh_login() {
+  _msasl_alias="$1"
+  _msasl_mode="$2"
+  _msasl_current="$(config_value "$_msasl_alias" User)"
+  _msasl_pw="deny"
+
+  if [ "$_msasl_mode" = "on" ]; then
+    step "Open SSH login  ${PICKED_ACCOUNT}"
+    hint "This lets the account connect over SSH."
+    if [ "$PICKED_ACCOUNT" = "root" ]; then
+      hint "Root SSH will open for keys only. Password login stays a separate choice."
+    else
+      hint "Key login becomes available. Password login stays closed unless you open it separately."
+    fi
+    ask_yn "Open SSH login for ${PICKED_ACCOUNT}?" "y" || return 0
+  else
+    step "Close SSH login  ${PICKED_ACCOUNT}"
+    hint "This blocks SSH for the account. The account itself stays on the server."
+    hint "The password still works for sudo and the provider Recovery Console."
+    if [ "$PICKED_ACCOUNT" = "$_msasl_current" ]; then
+      bad "This is the saved login for this server. Switch the alias to another user first."
+      return 0
+    fi
+    if [ "$PICKED_ACCOUNT" = "root" ]; then
+      warn_box \
+        "Closing root SSH also blocks provider Web Consoles that sign in as root." \
+        "DigitalOcean Web Console needs root SSH. Recovery Console does not."
+      ask_yn "Close SSH login for root anyway?" "n" || return 0
+    else
+      ask_yn "Close SSH login for ${PICKED_ACCOUNT}?" "n" || return 0
+    fi
+  fi
+
+  if [ "$_msasl_mode" = "on" ] && [ "${ACCOUNT_SSHPW-}" = "yes" ]; then
+    _msasl_pw="allow"
+  fi
+
+  remote_root_stdin "$_msasl_alias" <<EOF || { bad "Could not update SSH login for ${PICKED_ACCOUNT}."; return 1; }
+login=$(shell_quote "$PICKED_ACCOUNT")
+ssh_mode=$(shell_quote "$_msasl_mode")
+pw_mode=$(shell_quote "$_msasl_pw")
+dropin=/etc/ssh/sshd_config.d/01-ssh-setup-accounts.conf
+cfg=/etc/ssh/sshd_config
+mkdir -p /etc/ssh/sshd_config.d
+if ! grep -Eq '^[[:space:]]*Include[[:space:]]+/etc/ssh/sshd_config\\.d/\\*\\.conf' "\$cfg"; then
+  bak="\${cfg}.bak.ssh-setup.\$(date +%Y%m%d%H%M%S)"
+  cp "\$cfg" "\$bak"
+  printf '\nInclude /etc/ssh/sshd_config.d/*.conf\n' >> "\$cfg"
+  printf '%s\n' "\$bak" > /etc/ssh/sshd_config.ssh-setup-backup
+fi
+rules="\${dropin}.rules"
+: > "\$rules"
+if [ -f "\$dropin" ]; then
+  awk -v skip="\$login" '
+    /^# ssh-setup-account / && \$3 != skip {
+      user=\$3
+      if (\$4 == "allow" || \$4 == "deny") { ssh="on"; pw=\$4 }
+      else { ssh=\$4; pw=\$5; if (pw == "") pw="deny" }
+      print user, ssh, pw
+    }
+  ' "\$dropin" >> "\$rules"
+fi
+printf '%s %s %s\n' "\$login" "\$ssh_mode" "\$pw_mode" >> "\$rules"
+tmp="\${dropin}.tmp"
+{
+  printf '%s\n' '# Generated by ssh-setup. Per-account SSH rules.'
+  while read -r user_name ssh_rule pw_rule; do
+    [ -n "\$user_name" ] || continue
+    printf '# ssh-setup-account %s %s %s\n' "\$user_name" "\$ssh_rule" "\$pw_rule"
+  done < "\$rules"
+  while read -r user_name ssh_rule pw_rule; do
+    [ -n "\$user_name" ] || continue
+    printf 'Match User %s\n' "\$user_name"
+    if [ "\$ssh_rule" = off ]; then
+      if [ "\$user_name" = root ]; then
+        printf '%s\n' '    PermitRootLogin no'
+      fi
+      printf '%s\n' '    PubkeyAuthentication no'
+      printf '%s\n' '    PasswordAuthentication no'
+      printf '%s\n' '    KbdInteractiveAuthentication no'
+    else
+      if [ "\$user_name" = root ]; then
+        if [ "\$pw_rule" = allow ]; then
+          printf '%s\n' '    PermitRootLogin yes'
+        else
+          printf '%s\n' '    PermitRootLogin prohibit-password'
+        fi
+      fi
+      printf '%s\n' '    PubkeyAuthentication yes'
+      if [ "\$pw_rule" = allow ]; then
+        printf '%s\n' '    PasswordAuthentication yes'
+        printf '%s\n' '    KbdInteractiveAuthentication yes'
+      else
+        printf '%s\n' '    PasswordAuthentication no'
+        printf '%s\n' '    KbdInteractiveAuthentication no'
+      fi
+    fi
+  done < "\$rules"
+} > "\$tmp"
+rm -f "\$rules"
+if [ -f "\$dropin" ]; then
+  cp "\$dropin" "\${dropin}.bak"
+fi
+mv "\$tmp" "\$dropin"
+chmod 644 "\$dropin"
+restore_accounts_dropin() {
+  if [ -f "\${dropin}.bak" ]; then
+    mv "\${dropin}.bak" "\$dropin"
+  else
+    rm -f "\$dropin"
+  fi
+}
+if ! sshd -t; then
+  restore_accounts_dropin
+  exit 1
+fi
+if [ "\$ssh_mode" = on ]; then
+  if [ "\$login" = root ]; then
+    sshd -T -C user=root,host=localhost,addr=127.0.0.1 2>/dev/null | grep -Eqi '^permitrootlogin (yes|prohibit-password|without-password)\$' || {
+      restore_accounts_dropin
+      exit 1
+    }
+  else
+    sshd -T -C user="\$login",host=localhost,addr=127.0.0.1 2>/dev/null | grep -qi '^pubkeyauthentication yes\$' || {
+      restore_accounts_dropin
+      exit 1
+    }
+  fi
+else
+  if [ "\$login" = root ]; then
+    sshd -T -C user=root,host=localhost,addr=127.0.0.1 2>/dev/null | grep -qi '^permitrootlogin no\$' || {
+      restore_accounts_dropin
+      exit 1
+    }
+  else
+    sshd -T -C user="\$login",host=localhost,addr=127.0.0.1 2>/dev/null | grep -qi '^pubkeyauthentication no\$' || {
+      restore_accounts_dropin
+      exit 1
+    }
+  fi
+fi
+rm -f "\${dropin}.bak"
+if command -v systemctl >/dev/null 2>&1 && systemctl cat ssh.service >/dev/null 2>&1; then
+  systemctl reload ssh
+elif command -v systemctl >/dev/null 2>&1 && systemctl cat sshd.service >/dev/null 2>&1; then
+  systemctl reload sshd
+elif command -v service >/dev/null 2>&1; then
+  service ssh reload || service sshd reload
+else
+  restore_accounts_dropin
+  exit 1
+fi
+EOF
+
+  if [ "$_msasl_mode" = "on" ]; then
+    ok "SSH login is open for ${PICKED_ACCOUNT}."
+  else
+    ok "SSH login is closed for ${PICKED_ACCOUNT}."
+  fi
+}
+
 manage_set_account_ssh_password() {
   _msasp_alias="$1"
   _msasp_mode="$2"
@@ -289,28 +468,49 @@ fi
 rules="\${dropin}.rules"
 : > "\$rules"
 if [ -f "\$dropin" ]; then
-  awk -v skip="\$login" '/^# ssh-setup-account / && \$3 != skip { print \$3, \$4 }' "\$dropin" >> "\$rules"
+  awk -v skip="\$login" '
+    /^# ssh-setup-account / && \$3 != skip {
+      user=\$3
+      if (\$4 == "allow" || \$4 == "deny") { ssh="on"; pw=\$4 }
+      else { ssh=\$4; pw=\$5; if (pw == "") pw="deny" }
+      print user, ssh, pw
+    }
+  ' "\$dropin" >> "\$rules"
 fi
-printf '%s %s\n' "\$login" "\$mode" >> "\$rules"
+printf '%s on %s\n' "\$login" "\$mode" >> "\$rules"
 tmp="\${dropin}.tmp"
 {
-  printf '%s\n' '# Generated by ssh-setup. Per-account SSH password rules.'
-  while read -r user_name rule; do
+  printf '%s\n' '# Generated by ssh-setup. Per-account SSH rules.'
+  while read -r user_name ssh_rule pw_rule; do
     [ -n "\$user_name" ] || continue
-    printf '# ssh-setup-account %s %s\n' "\$user_name" "\$rule"
+    printf '# ssh-setup-account %s %s %s\n' "\$user_name" "\$ssh_rule" "\$pw_rule"
   done < "\$rules"
-  while read -r user_name rule; do
+  while read -r user_name ssh_rule pw_rule; do
     [ -n "\$user_name" ] || continue
     printf 'Match User %s\n' "\$user_name"
-    if [ "\$rule" = allow ]; then
+    if [ "\$ssh_rule" = off ]; then
       if [ "\$user_name" = root ]; then
-        printf '%s\n' '    PermitRootLogin yes'
+        printf '%s\n' '    PermitRootLogin no'
       fi
-      printf '%s\n' '    PasswordAuthentication yes'
-      printf '%s\n' '    KbdInteractiveAuthentication yes'
-    else
+      printf '%s\n' '    PubkeyAuthentication no'
       printf '%s\n' '    PasswordAuthentication no'
       printf '%s\n' '    KbdInteractiveAuthentication no'
+    else
+      if [ "\$user_name" = root ]; then
+        if [ "\$pw_rule" = allow ]; then
+          printf '%s\n' '    PermitRootLogin yes'
+        else
+          printf '%s\n' '    PermitRootLogin prohibit-password'
+        fi
+      fi
+      printf '%s\n' '    PubkeyAuthentication yes'
+      if [ "\$pw_rule" = allow ]; then
+        printf '%s\n' '    PasswordAuthentication yes'
+        printf '%s\n' '    KbdInteractiveAuthentication yes'
+      else
+        printf '%s\n' '    PasswordAuthentication no'
+        printf '%s\n' '    KbdInteractiveAuthentication no'
+      fi
     fi
   done < "\$rules"
 } > "\$tmp"
@@ -417,26 +617,47 @@ dropin=/etc/ssh/sshd_config.d/01-ssh-setup-accounts.conf
 if [ -f "\$dropin" ]; then
   rules="\${dropin}.rules"
   : > "\$rules"
-  awk -v skip="\$login" '/^# ssh-setup-account / && \$3 != skip { print \$3, \$4 }' "\$dropin" >> "\$rules"
+  awk -v skip="\$login" '
+    /^# ssh-setup-account / && \$3 != skip {
+      user=\$3
+      if (\$4 == "allow" || \$4 == "deny") { ssh="on"; pw=\$4 }
+      else { ssh=\$4; pw=\$5; if (pw == "") pw="deny" }
+      print user, ssh, pw
+    }
+  ' "\$dropin" >> "\$rules"
   if [ -s "\$rules" ]; then
     {
-      printf '%s\n' '# Generated by ssh-setup. Per-account SSH password rules.'
-      while read -r user_name rule; do
+      printf '%s\n' '# Generated by ssh-setup. Per-account SSH rules.'
+      while read -r user_name ssh_rule pw_rule; do
         [ -n "\$user_name" ] || continue
-        printf '# ssh-setup-account %s %s\n' "\$user_name" "\$rule"
+        printf '# ssh-setup-account %s %s %s\n' "\$user_name" "\$ssh_rule" "\$pw_rule"
       done < "\$rules"
-      while read -r user_name rule; do
+      while read -r user_name ssh_rule pw_rule; do
         [ -n "\$user_name" ] || continue
         printf 'Match User %s\n' "\$user_name"
-        if [ "\$rule" = allow ]; then
+        if [ "\$ssh_rule" = off ]; then
           if [ "\$user_name" = root ]; then
-            printf '%s\n' '    PermitRootLogin yes'
+            printf '%s\n' '    PermitRootLogin no'
           fi
-          printf '%s\n' '    PasswordAuthentication yes'
-          printf '%s\n' '    KbdInteractiveAuthentication yes'
-        else
+          printf '%s\n' '    PubkeyAuthentication no'
           printf '%s\n' '    PasswordAuthentication no'
           printf '%s\n' '    KbdInteractiveAuthentication no'
+        else
+          if [ "\$user_name" = root ]; then
+            if [ "\$pw_rule" = allow ]; then
+              printf '%s\n' '    PermitRootLogin yes'
+            else
+              printf '%s\n' '    PermitRootLogin prohibit-password'
+            fi
+          fi
+          printf '%s\n' '    PubkeyAuthentication yes'
+          if [ "\$pw_rule" = allow ]; then
+            printf '%s\n' '    PasswordAuthentication yes'
+            printf '%s\n' '    KbdInteractiveAuthentication yes'
+          else
+            printf '%s\n' '    PasswordAuthentication no'
+            printf '%s\n' '    KbdInteractiveAuthentication no'
+          fi
         fi
       done < "\$rules"
     } > "\$dropin"
@@ -475,12 +696,13 @@ manage_account_menu() {
     kv "Sudo" "$ACCOUNT_SUDO"
     kv "Password locked" "$ACCOUNT_LOCKED"
     kv "Keys" "$ACCOUNT_KEYS"
+    kv "SSH login" "$ACCOUNT_SSHLOGIN"
     kv "SSH password" "$ACCOUNT_SSHPW"
     if [ "$PICKED_ACCOUNT" = "$_macm_current" ]; then
       hint "This is the saved login for this server."
     fi
     hint "Account passwords are for sudo and the provider Recovery Console."
-    hint "SSH password login is a separate switch. Key login stays available either way."
+    hint "SSH login controls whether this account can connect at all. Password login is a separate switch."
     blank
     show_menu_error
 
@@ -509,21 +731,33 @@ manage_account_menu() {
       menu_item "$_macm_count" "Lock password"
     fi
 
-    if [ "$ACCOUNT_SSHPW" = "yes" ]; then
+    if [ "$ACCOUNT_SSHLOGIN" = "yes" ]; then
       _macm_count=$((_macm_count + 1))
-      eval "_macm_act_${_macm_count}=ssh_deny"
-      menu_item "$_macm_count" "Close SSH password login"
-    elif [ "$ACCOUNT_SSHPW" = "no" ]; then
-      _macm_count=$((_macm_count + 1))
-      eval "_macm_act_${_macm_count}=ssh_allow"
-      menu_item "$_macm_count" "Open SSH password login"
+      eval "_macm_act_${_macm_count}=ssh_close"
+      menu_item "$_macm_count" "Close SSH login"
     else
       _macm_count=$((_macm_count + 1))
-      eval "_macm_act_${_macm_count}=ssh_allow"
-      menu_item "$_macm_count" "Open SSH password login"
-      _macm_count=$((_macm_count + 1))
-      eval "_macm_act_${_macm_count}=ssh_deny"
-      menu_item "$_macm_count" "Close SSH password login"
+      eval "_macm_act_${_macm_count}=ssh_open"
+      menu_item "$_macm_count" "Open SSH login"
+    fi
+
+    if [ "$ACCOUNT_SSHLOGIN" = "yes" ]; then
+      if [ "$ACCOUNT_SSHPW" = "yes" ]; then
+        _macm_count=$((_macm_count + 1))
+        eval "_macm_act_${_macm_count}=ssh_deny"
+        menu_item "$_macm_count" "Close SSH password login"
+      elif [ "$ACCOUNT_SSHPW" = "no" ]; then
+        _macm_count=$((_macm_count + 1))
+        eval "_macm_act_${_macm_count}=ssh_allow"
+        menu_item "$_macm_count" "Open SSH password login"
+      else
+        _macm_count=$((_macm_count + 1))
+        eval "_macm_act_${_macm_count}=ssh_allow"
+        menu_item "$_macm_count" "Open SSH password login"
+        _macm_count=$((_macm_count + 1))
+        eval "_macm_act_${_macm_count}=ssh_deny"
+        menu_item "$_macm_count" "Close SSH password login"
+      fi
     fi
 
     if [ "$PICKED_ACCOUNT" != "root" ]; then
@@ -556,6 +790,8 @@ manage_account_menu() {
       remove_sudo) manage_remove_account_sudo "$_macm_alias" || true; pause ;;
       lock) manage_lock_account "$_macm_alias" || true; pause ;;
       unlock) manage_unlock_account "$_macm_alias" || true; pause ;;
+      ssh_open) manage_set_account_ssh_login "$_macm_alias" "on" || true; pause ;;
+      ssh_close) manage_set_account_ssh_login "$_macm_alias" "off" || true; pause ;;
       ssh_allow) manage_set_account_ssh_password "$_macm_alias" "allow" || true; pause ;;
       ssh_deny) manage_set_account_ssh_password "$_macm_alias" "deny" || true; pause ;;
       delete)
@@ -601,6 +837,8 @@ write_accounts_dropin() {
   _wad_path="$1"
   _wad_rules="$2"
   _wad_user=""
+  _wad_ssh=""
+  _wad_pw=""
   _wad_rule=""
 
   if [ ! -s "$_wad_rules" ]; then
@@ -609,23 +847,47 @@ write_accounts_dropin() {
   fi
 
   {
-    printf '%s\n' '# Generated by ssh-setup. Per-account SSH password rules.'
-    while read -r _wad_user _wad_rule; do
+    printf '%s\n' '# Generated by ssh-setup. Per-account SSH rules.'
+    while read -r _wad_user _wad_ssh _wad_pw; do
       [ -n "$_wad_user" ] || continue
-      printf '# ssh-setup-account %s %s\n' "$_wad_user" "$_wad_rule"
+      if [ "$_wad_ssh" = allow ] || [ "$_wad_ssh" = deny ]; then
+        _wad_pw="$_wad_ssh"
+        _wad_ssh="on"
+      fi
+      [ -n "$_wad_pw" ] || _wad_pw="deny"
+      printf '# ssh-setup-account %s %s %s\n' "$_wad_user" "$_wad_ssh" "$_wad_pw"
     done < "$_wad_rules"
-    while read -r _wad_user _wad_rule; do
+    while read -r _wad_user _wad_ssh _wad_pw; do
       [ -n "$_wad_user" ] || continue
+      if [ "$_wad_ssh" = allow ] || [ "$_wad_ssh" = deny ]; then
+        _wad_pw="$_wad_ssh"
+        _wad_ssh="on"
+      fi
+      [ -n "$_wad_pw" ] || _wad_pw="deny"
       printf 'Match User %s\n' "$_wad_user"
-      if [ "$_wad_rule" = allow ]; then
+      if [ "$_wad_ssh" = off ]; then
         if [ "$_wad_user" = root ]; then
-          printf '%s\n' '    PermitRootLogin yes'
+          printf '%s\n' '    PermitRootLogin no'
         fi
-        printf '%s\n' '    PasswordAuthentication yes'
-        printf '%s\n' '    KbdInteractiveAuthentication yes'
-      else
+        printf '%s\n' '    PubkeyAuthentication no'
         printf '%s\n' '    PasswordAuthentication no'
         printf '%s\n' '    KbdInteractiveAuthentication no'
+      else
+        if [ "$_wad_user" = root ]; then
+          if [ "$_wad_pw" = allow ]; then
+            printf '%s\n' '    PermitRootLogin yes'
+          else
+            printf '%s\n' '    PermitRootLogin prohibit-password'
+          fi
+        fi
+        printf '%s\n' '    PubkeyAuthentication yes'
+        if [ "$_wad_pw" = allow ]; then
+          printf '%s\n' '    PasswordAuthentication yes'
+          printf '%s\n' '    KbdInteractiveAuthentication yes'
+        else
+          printf '%s\n' '    PasswordAuthentication no'
+          printf '%s\n' '    KbdInteractiveAuthentication no'
+        fi
       fi
     done < "$_wad_rules"
   } > "$_wad_path"

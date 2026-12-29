@@ -340,6 +340,6 @@ client_remove_host() {
   fi
 
   blank
-  hint "You can set up ${_alias} again from Set up a new server connection."
+  hint "You can set up ${_alias} again from Setup → From my computer."
   pause
 }

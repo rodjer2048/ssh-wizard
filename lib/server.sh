@@ -155,10 +155,11 @@ strip_account_password_allows() {
   awk -v lock_pw="$HARDENING_LOCK_PASSWORD" -v lock_root="$HARDENING_LOCK_ROOT" '
     /^# ssh-setup-account / {
       user=$3
-      rule=$4
-      if (lock_pw == "yes" && rule != "deny") next
-      if (lock_root == "yes" && user == "root" && rule == "allow") next
-      print user, rule
+      if ($4 == "allow" || $4 == "deny") { ssh="on"; pw=$4 }
+      else { ssh=$4; pw=$5; if (pw == "") pw="deny" }
+      if (lock_pw == "yes") pw="deny"
+      if (lock_root == "yes" && user == "root" && ssh != "off") next
+      print user, ssh, pw
     }
   ' "$ACCOUNTS_DROPIN" > "$_sapa_rules"
   write_accounts_dropin "$ACCOUNTS_DROPIN" "$_sapa_rules"
@@ -476,18 +477,26 @@ done
   pause
 }
 
+server_show_login_logs() {
+  _ssl_logs=""
+
+  _ssl_logs="$(print_ssh_login_logs 200 || true)"
+  login_logs_menu "" "$_ssl_logs"
+}
+
 server_menu() {
   require_server_root
   while :; do
-    page "VPS" "Users, keys, and SSH repair on this server."
+    page "On VPS" "Users, keys, and SSH repair on this server."
     show_menu_error
     menu_item 1 "Show access status" default
     menu_item 2 "Create a user"
     menu_item 3 "Paste a public key"
-    menu_item 4 "Apply hardening"
-    menu_item 5 "Reopen password and root SSH"
-    menu_item 6 "Repair access"
-    menu_item 7 "Audit SSH access"
+    menu_item 4 "Show login logs"
+    menu_item 5 "Apply hardening"
+    menu_item 6 "Reopen password and root SSH"
+    menu_item 7 "Repair access"
+    menu_item 8 "Audit SSH access"
     menu_back
     menu_help
     ask "Select" "1"
@@ -495,10 +504,11 @@ server_menu() {
       1) server_status ;;
       2) server_create_user; pause ;;
       3) server_install_key ;;
-      4) server_apply_hardening ;;
-      5) server_undo_hardening ;;
-      6) server_repair ;;
-      7) server_audit ;;
+      4) server_show_login_logs ;;
+      5) server_apply_hardening ;;
+      6) server_undo_hardening ;;
+      7) server_repair ;;
+      8) server_audit ;;
       0) UI_READY_CLEAR=1; return 0 ;;
       *) unknown ;;
     esac
