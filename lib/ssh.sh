@@ -1,0 +1,551 @@
+# Local keys, SSH checks, and login tests.
+
+# ---------------------------------------------------------------------------
+# Client helpers
+# ---------------------------------------------------------------------------
+
+client_generate_key() {
+  _gk_alias="$1"
+  _gk_passphrase="$2"
+  _gk_key="${SSH_DIR}/${_gk_alias}_key"
+
+  if [ -e "$_gk_key" ] || [ -e "${_gk_key}.pub" ]; then
+    warn "A key for this name already exists: ${_gk_key}"
+    hint "The program never overwrites keys."
+    blank
+    menu_item 1 "Use the existing key and continue" default
+    menu_item 2 "Remove the old local key and create a new one"
+    menu_back
+    ask "Select" "1"
+    case "$REPLY" in
+      1)
+        KEY_PATH="$_gk_key"
+        if [ ! -f "${_gk_key}.pub" ]; then
+          if ! PUBKEY="$(ssh-keygen -y -f "$_gk_key")"; then
+            bad "Public key file is missing and cannot be read from the private key."
+            return 1
+          fi
+          printf '%s\n' "$PUBKEY" > "${_gk_key}.pub"
+          chmod 644 "${_gk_key}.pub"
+        else
+          PUBKEY="$(cat "${_gk_key}.pub")"
+        fi
+        return 0
+        ;;
+      2)
+        if identity_used_by_other_alias "$_gk_alias" "$_gk_key"; then
+          bad "This key is used by another saved server. Choose another name."
+          return 1
+        fi
+        rm -f "$_gk_key" "${_gk_key}.pub"
+        ;;
+      *)
+        cancelled
+        return 1
+        ;;
+    esac
+  fi
+
+  ensure_ssh_dir
+  if [ "$_gk_passphrase" = "yes" ]; then
+    hint "ssh-keygen will ask for a passphrase. Empty is allowed but not recommended."
+    if ! ssh-keygen -t ed25519 -C "${USER:-user}-$(hostname)-${_gk_alias}" -f "$_gk_key"; then
+      bad "The key was not created."
+      return 1
+    fi
+  else
+    if ! ssh-keygen -t ed25519 -C "${USER:-user}-$(hostname)-${_gk_alias}" -f "$_gk_key" -N ""; then
+      bad "The key was not created."
+      return 1
+    fi
+  fi
+  chmod 600 "$_gk_key"
+  chmod 644 "${_gk_key}.pub"
+  KEY_PATH="$_gk_key"
+  PUBKEY="$(cat "${_gk_key}.pub")"
+}
+
+client_install_key() {
+  _ik_alias="$1"
+  _ik_host="$2"
+  _ik_user="$3"
+  _ik_port="$4"
+  _ik_pubfile="$5"
+
+  step "Copy the public key to the server"
+  hint "The program copies the key for you."
+  hint "You only type the current password of ${_ik_user}."
+  blank
+  menu_item 1 "Copy the key now with the server password" default
+  menu_back
+  ask "Select" "1"
+  if is_back "$REPLY"; then
+    cancelled
+    return 1
+  fi
+  if [ "$REPLY" != "1" ]; then
+    warn "Unknown option."
+    return 1
+  fi
+
+  need_cmd ssh-copy-id
+  info "The server will ask for the login password of ${_ik_user}."
+  hint "This program does not store the password."
+  if ssh-copy-id -i "$_ik_pubfile" -p "$_ik_port" "${_ik_user}@${_ik_host}"; then
+    ok "Public key installed."
+    return 0
+  fi
+  bad "The key was not copied."
+  hint "Check the IP, login user, and password. The login user must already exist."
+  return 1
+}
+
+key_is_encrypted() {
+  _kie_key="$1"
+  [ -f "$_kie_key" ] || return 1
+  ssh-keygen -y -P "" -f "$_kie_key" >/dev/null 2>&1 && return 1
+  return 0
+}
+
+key_loaded_in_agent() {
+  _kla_key="$1"
+  have_cmd ssh-add || return 1
+  have_cmd ssh-keygen || return 1
+  if [ -f "${_kla_key}.pub" ]; then
+    _kla_fp="$(ssh-keygen -lf "${_kla_key}.pub" 2>/dev/null | awk '{ print $2 }')"
+  else
+    _kla_fp="$(ssh-keygen -lf "$_kla_key" 2>/dev/null | awk '{ print $2 }')"
+  fi
+  [ -n "${_kla_fp:-}" ] || return 1
+  ssh-add -l 2>/dev/null | grep -q "$_kla_fp"
+}
+
+unlock_key_file() {
+  _uk_key="$1"
+  [ -f "$_uk_key" ] || return 1
+  have_cmd ssh-add || return 1
+  if key_loaded_in_agent "$_uk_key"; then
+    return 0
+  fi
+  if ! key_is_encrypted "$_uk_key"; then
+    ssh-add "$_uk_key" >/dev/null 2>&1 || true
+    return 0
+  fi
+  info "The key is locked. Enter the key passphrase to unlock it."
+  ssh-add "$_uk_key" || return 1
+}
+
+unlock_alias_key() {
+  _uk_alias="$1"
+  _uk_key="$(expand_identity_path "$(config_value "$_uk_alias" IdentityFile)")"
+  [ -n "$_uk_key" ] || _uk_key="${SSH_DIR}/${_uk_alias}_key"
+  unlock_key_file "$_uk_key"
+}
+
+client_ssh() {
+  _cs_alias="$1"
+  shift
+  if ssh -o BatchMode=yes -o ConnectTimeout=10 "$_cs_alias" "$@" >/dev/null 2>&1; then
+    return 0
+  fi
+  unlock_alias_key "$_cs_alias" || return 1
+  ssh -o BatchMode=yes -o ConnectTimeout=10 "$_cs_alias" "$@" >/dev/null 2>&1 || return 1
+}
+
+client_ssh_output() {
+  _cso_alias="$1"
+  shift
+  if _cso_out="$(ssh -o BatchMode=yes -o ConnectTimeout=10 "$_cso_alias" "$@" 2>/dev/null)"; then
+    printf '%s' "$_cso_out"
+    return 0
+  fi
+  unlock_alias_key "$_cso_alias" || return 1
+  ssh -o BatchMode=yes -o ConnectTimeout=10 "$_cso_alias" "$@" 2>/dev/null || return 1
+}
+
+host_is_known() {
+  _hik_host="$1"
+  _hik_port="$2"
+  if [ "$_hik_port" = "22" ]; then
+    ssh-keygen -F "$_hik_host" >/dev/null 2>&1
+  else
+    ssh-keygen -F "[${_hik_host}]:${_hik_port}" >/dev/null 2>&1
+  fi
+}
+
+confirm_new_host_key() {
+  _cnh_alias="$1"
+  _cnh_host="$(config_value "$_cnh_alias" HostName)"
+  _cnh_port="$(config_value "$_cnh_alias" Port)"
+  [ -n "$_cnh_host" ] || return 1
+  [ -n "$_cnh_port" ] || _cnh_port="22"
+
+  if host_is_known "$_cnh_host" "$_cnh_port"; then
+    return 0
+  fi
+
+  step "First connection to ${_cnh_host}"
+  hint "SSH needs you to confirm the server fingerprint before key login can be tested."
+  _cnh_scan="$(mktemp "${TMPDIR:-/tmp}/ssh-setup-host.XXXXXX")"
+  if ! ssh-keyscan -T 8 -p "$_cnh_port" "$_cnh_host" > "$_cnh_scan" 2>/dev/null; then
+    rm -f "$_cnh_scan"
+    bad "Could not read the server host key."
+    return 1
+  fi
+  if [ ! -s "$_cnh_scan" ]; then
+    rm -f "$_cnh_scan"
+    bad "Could not read the server host key."
+    return 1
+  fi
+
+  section "Server fingerprints"
+  ssh-keygen -lf "$_cnh_scan" | while IFS= read -r _cnh_line; do
+    hint "$_cnh_line"
+  done
+  if ! ask_yn "Trust this server and save its host key?" "y"; then
+    rm -f "$_cnh_scan"
+    warn "Host key was not saved. Key login was not tested."
+    return 1
+  fi
+
+  ensure_ssh_dir
+  touch "${SSH_DIR}/known_hosts"
+  cat "$_cnh_scan" >> "${SSH_DIR}/known_hosts"
+  chmod 600 "${SSH_DIR}/known_hosts"
+  rm -f "$_cnh_scan"
+  ok "Host key saved."
+  return 0
+}
+
+client_test_key() {
+  _tk_alias="$1"
+
+  step "Checking key login"
+  info "Checking key login to ${_tk_alias}..."
+  hint "This program does the check. You do not need to type SSH commands."
+
+  if ! confirm_new_host_key "$_tk_alias"; then
+    bad "Key login failed."
+    warn "Do not turn passwords off yet."
+    return 1
+  fi
+
+  if client_ssh "$_tk_alias" "echo key-login-ok"; then
+    ok "Key login works."
+    return 0
+  fi
+
+  _tk_err="$(ssh -v -o BatchMode=yes -o ConnectTimeout=10 "$_tk_alias" "true" 2>&1 || true)"
+  if printf '%s' "$_tk_err" | grep -q 'REMOTE HOST IDENTIFICATION HAS CHANGED'; then
+    bad "Key login failed: the server host key has changed."
+    hint "This often happens after a VPS rebuild. The program will not replace known_hosts by itself."
+    hint "If you rebuilt this server, remove the saved host first, then set it up again."
+    return 1
+  fi
+  if printf '%s' "$_tk_err" | grep -q 'Permission denied'; then
+    bad "Key login failed: the server rejected this key."
+    hint "Check that this public key was pasted in the provider panel."
+  elif printf '%s' "$_tk_err" | grep -q 'Host key verification failed'; then
+    bad "Key login failed: the server host key was not accepted."
+  else
+    bad "Key login failed."
+  fi
+  warn "Do not turn passwords off yet."
+  return 1
+}
+
+client_test_key_as_user() {
+  _tku_alias="$1"
+  _tku_user="$2"
+  _tku_host="$(config_value "$_tku_alias" HostName)"
+  _tku_port="$(config_value "$_tku_alias" Port)"
+  _tku_key="$(expand_identity_path "$(config_value "$_tku_alias" IdentityFile)")"
+
+  info "Checking key login as ${_tku_user}..."
+  if ssh -o BatchMode=yes -o ConnectTimeout=10 -o IdentitiesOnly=yes -i "$_tku_key" -p "$_tku_port" "${_tku_user}@${_tku_host}" "echo key-login-ok" >/dev/null 2>&1; then
+    ok "Key login works for ${_tku_user}."
+    return 0
+  fi
+  unlock_key_file "$_tku_key" || true
+  if ssh -o BatchMode=yes -o ConnectTimeout=10 -o IdentitiesOnly=yes -i "$_tku_key" -p "$_tku_port" "${_tku_user}@${_tku_host}" "echo key-login-ok" >/dev/null 2>&1; then
+    ok "Key login works for ${_tku_user}."
+    return 0
+  fi
+  bad "Key login failed for ${_tku_user}."
+  return 1
+}
+
+client_ssh_as_user() {
+  _csu_alias="$1"
+  _csu_user="$2"
+  shift 2
+  _csu_host="$(config_value "$_csu_alias" HostName)"
+  _csu_port="$(config_value "$_csu_alias" Port)"
+  _csu_key="$(expand_identity_path "$(config_value "$_csu_alias" IdentityFile)")"
+  [ -n "$_csu_port" ] || _csu_port="22"
+  [ -n "$_csu_key" ] || _csu_key="${SSH_DIR}/${_csu_alias}_key"
+
+  if ssh -o BatchMode=yes -o ConnectTimeout=10 -o IdentitiesOnly=yes -i "$_csu_key" -p "$_csu_port" "${_csu_user}@${_csu_host}" "$@" >/dev/null 2>&1; then
+    return 0
+  fi
+  unlock_key_file "$_csu_key" || return 1
+  ssh -o BatchMode=yes -o ConnectTimeout=10 -o IdentitiesOnly=yes -i "$_csu_key" -p "$_csu_port" "${_csu_user}@${_csu_host}" "$@" >/dev/null 2>&1 || return 1
+}
+
+remote_user_sudo_password_ok() {
+  _rusp_alias="$1"
+  _rusp_user="$2"
+  _rusp_pass="$3"
+  _rusp_host="$(config_value "$_rusp_alias" HostName)"
+  _rusp_port="$(config_value "$_rusp_alias" Port)"
+  _rusp_key="$(expand_identity_path "$(config_value "$_rusp_alias" IdentityFile)")"
+  [ -n "$_rusp_port" ] || _rusp_port="22"
+  [ -n "$_rusp_key" ] || _rusp_key="${SSH_DIR}/${_rusp_alias}_key"
+
+  printf '%s\n' "$_rusp_pass" | ssh -o ConnectTimeout=10 -o IdentitiesOnly=yes -i "$_rusp_key" -p "$_rusp_port" "${_rusp_user}@${_rusp_host}" "sudo -S -p '' true" >/dev/null 2>&1
+}
+
+ask_sudo_retry() {
+  while :; do
+    blank
+    hint "If you mistyped the password, try again."
+    menu_item 1 "Try the sudo password again" default
+    menu_back
+    ask "Select" "1"
+    if is_back "$REPLY"; then
+      cancelled
+      return 1
+    fi
+    if [ "$REPLY" = "1" ]; then
+      return 0
+    fi
+    warn "Unknown option."
+  done
+}
+
+remote_user_can_sudo() {
+  _rucs_alias="$1"
+  _rucs_user="$2"
+  _rucs_known="${3-}"
+
+  if [ "$_rucs_user" = "root" ]; then
+    return 0
+  fi
+
+  info "Checking sudo for ${_rucs_user}..."
+  if client_ssh_as_user "$_rucs_alias" "$_rucs_user" "sudo -n true"; then
+    REMOTE_SUDO_PASS=""
+    ok "Sudo works for ${_rucs_user}."
+    return 0
+  fi
+
+  if [ -n "$_rucs_known" ] && remote_user_sudo_password_ok "$_rucs_alias" "$_rucs_user" "$_rucs_known"; then
+    REMOTE_SUDO_PASS="$_rucs_known"
+    ok "Sudo works for ${_rucs_user}."
+    return 0
+  fi
+
+  if [ -n "$REMOTE_SUDO_PASS" ]; then
+    if remote_user_sudo_password_ok "$_rucs_alias" "$_rucs_user" "$REMOTE_SUDO_PASS"; then
+      ok "Sudo works for ${_rucs_user}."
+      return 0
+    fi
+    REMOTE_SUDO_PASS=""
+  fi
+
+  while :; do
+    step "Sudo password"
+    hint "This saved connection should stay on a user who can use sudo."
+    hint "Enter the sudo password for ${_rucs_user}. It is not stored."
+    ask_secret "Sudo password"
+    REMOTE_SUDO_PASS="$REPLY"
+    if [ -z "$REMOTE_SUDO_PASS" ]; then
+      warn "Sudo password is required."
+      continue
+    fi
+    if remote_user_sudo_password_ok "$_rucs_alias" "$_rucs_user" "$REMOTE_SUDO_PASS"; then
+      ok "Sudo works for ${_rucs_user}."
+      return 0
+    fi
+    REMOTE_SUDO_PASS=""
+    bad "Sudo failed for ${_rucs_user}."
+    hint "A user without sudo cannot close password login, reload SSH, or run a full audit."
+    ask_sudo_retry || return 1
+  done
+}
+
+client_test_password_rejected() {
+  _tp_alias="$1"
+  _tp_out="$(ssh -v -o PreferredAuthentications=password -o PubkeyAuthentication=no -o BatchMode=yes -o ConnectTimeout=10 "$_tp_alias" "true" 2>&1 || true)"
+  if printf '%s' "$_tp_out" | grep -Eq 'REMOTE HOST IDENTIFICATION HAS CHANGED|Connection timed out|Could not resolve|No route to host|Connection refused'; then
+    return 2
+  fi
+  _tp_methods="$(printf '%s\n' "$_tp_out" | awk '/Authentications that can continue:/ { line = $0 } END { print line }')"
+  if [ -n "$_tp_methods" ]; then
+    if printf '%s' "$_tp_methods" | grep -Eqi 'password|keyboard-interactive'; then
+      return 1
+    fi
+    if printf '%s' "$_tp_methods" | grep -qi 'publickey'; then
+      return 0
+    fi
+  fi
+  if printf '%s' "$_tp_out" | grep -q 'Permission denied (publickey)\.'; then
+    return 0
+  fi
+  return 2
+}
+
+client_test_password_as_user() {
+  _tpau_alias="$1"
+  _tpau_user="$2"
+  _tpau_host="$(config_value "$_tpau_alias" HostName)"
+  _tpau_port="$(config_value "$_tpau_alias" Port)"
+  _tpau_out="$(ssh -v -o PreferredAuthentications=password -o PubkeyAuthentication=no -o BatchMode=yes -o ConnectTimeout=10 -p "$_tpau_port" "${_tpau_user}@${_tpau_host}" "true" 2>&1 || true)"
+  if printf '%s' "$_tpau_out" | grep -Eq 'REMOTE HOST IDENTIFICATION HAS CHANGED|Connection timed out|Could not resolve|No route to host|Connection refused'; then
+    return 2
+  fi
+  _tpau_methods="$(printf '%s\n' "$_tpau_out" | awk '/Authentications that can continue:/ { line = $0 } END { print line }')"
+  if [ -n "$_tpau_methods" ]; then
+    if printf '%s' "$_tpau_methods" | grep -Eqi 'password|keyboard-interactive'; then
+      return 1
+    fi
+    if printf '%s' "$_tpau_methods" | grep -qi 'publickey'; then
+      return 0
+    fi
+  fi
+  if printf '%s' "$_tpau_out" | grep -q 'Permission denied (publickey)\.'; then
+    return 0
+  fi
+  return 2
+}
+
+client_test_root_rejected() {
+  _tr_alias="$1"
+  _tr_host="$(config_value "$_tr_alias" HostName)"
+  _tr_port="$(config_value "$_tr_alias" Port)"
+  _tr_key="$(expand_identity_path "$(config_value "$_tr_alias" IdentityFile)")"
+  _tr_out="$(ssh -v -o BatchMode=yes -o ConnectTimeout=10 -o IdentitiesOnly=yes -i "$_tr_key" -p "$_tr_port" "root@${_tr_host}" "true" 2>&1 || true)"
+  printf '%s' "$_tr_out" | grep -Eq 'Permission denied|Connection closed'
+}
+
+ask_passphrase_choice() {
+  step "Passphrase"
+  hint "A passphrase protects the private key if this computer is copied or stolen."
+  blank
+  menu_item 1 "Yes, protect the key" default
+  menu_item 2 "No passphrase"
+  menu_back
+  ask "Select" "1"
+  if is_back "$REPLY"; then
+    cancelled
+    return 1
+  fi
+  case "$REPLY" in
+    1) PASSPHRASE_CHOICE="yes" ;;
+    2) PASSPHRASE_CHOICE="no" ;;
+    *)
+      warn "Unknown option."
+      return 1
+      ;;
+  esac
+  return 0
+}
+
+ask_alias_name() {
+  ask "Short name for this server" "my_server"
+  ALIAS_NAME="$REPLY"
+  is_back "$ALIAS_NAME" && { cancelled; return 1; }
+  valid_alias "$ALIAS_NAME" || { warn "Use letters, digits, dot, _ or -."; return 1; }
+  if alias_exists "$ALIAS_NAME"; then
+    warn "This name is already saved."
+    ask_yn "Replace the existing saved connection?" "n" || return 1
+  fi
+  ask "Description" "$ALIAS_NAME"
+  ALIAS_DESC="$REPLY"
+  is_back "$ALIAS_DESC" && { cancelled; return 1; }
+  [ -n "$ALIAS_DESC" ] || ALIAS_DESC="$ALIAS_NAME"
+  return 0
+}
+
+list_private_keys() {
+  [ -d "$SSH_DIR" ] || return 0
+  for _lpk_file in "$SSH_DIR"/*; do
+    [ -f "$_lpk_file" ] || continue
+    case "$_lpk_file" in
+      *.pub|*/config|*/known_hosts|*/known_hosts.old|*/authorized_keys|*.ssh-setup.tmp) continue ;;
+    esac
+    printf '%s\n' "$_lpk_file"
+  done
+}
+
+pick_private_key() {
+  _ppk_count=0
+  for _ppk_file in $(list_private_keys); do
+    _ppk_count=$((_ppk_count + 1))
+    eval "_ppk_item_${_ppk_count}=\$_ppk_file"
+    menu_item "$_ppk_count" "$_ppk_file"
+  done
+  menu_item "m" "Type a path"
+  menu_back
+  [ "$_ppk_count" -gt 0 ] || warn "No private keys found in ${SSH_DIR}."
+  ask "Select" "1"
+  if is_back "$REPLY"; then
+    cancelled
+    return 1
+  fi
+  if [ "$REPLY" = "m" ] || [ "$REPLY" = "M" ]; then
+    ask "Private key path" ""
+    is_back "$REPLY" && { cancelled; return 1; }
+    PICKED_KEY="$(expand_identity_path "$REPLY")"
+    [ -f "$PICKED_KEY" ] || { warn "Key file not found."; return 1; }
+    return 0
+  fi
+  case "$REPLY" in
+    ''|*[!0-9]*) warn "Unknown key."; return 1 ;;
+  esac
+  if [ "$REPLY" -ge 1 ] && [ "$REPLY" -le "$_ppk_count" ]; then
+    eval "PICKED_KEY=\$_ppk_item_${REPLY}"
+    return 0
+  fi
+  warn "Unknown key."
+  return 1
+}
+
+pubkey_from_private() {
+  _pfp_key="$1"
+  if [ -f "${_pfp_key}.pub" ]; then
+    cat "${_pfp_key}.pub"
+    return 0
+  fi
+  ssh-keygen -y -f "$_pfp_key" 2>/dev/null && return 0
+  unlock_key_file "$_pfp_key" || return 1
+  ssh-keygen -y -f "$_pfp_key"
+}
+
+offer_configure_now() {
+  _ocn_alias="$1"
+  blank
+  ok "Key login works for ${_ocn_alias}."
+  blank
+  menu_item 1 "Configure this server now" default
+  menu_item 2 "Finish for now"
+  menu_back
+  ask "Select" "1"
+  case "$REPLY" in
+    1) setup_guided_flow "$_ocn_alias" ;;
+    0) cancelled ;;
+    *) ;;
+  esac
+}
+
+finish_new_connection() {
+  _fnc_alias="$1"
+  if ! client_test_key "$_fnc_alias"; then
+    warn "The connection is saved, but key login is not working yet."
+    hint "Do not configure or harden the server until key login works."
+    hint "On this computer, also check User, IdentityFile, HostName, and Port."
+    pause
+    return 0
+  fi
+  offer_configure_now "$_fnc_alias"
+}
