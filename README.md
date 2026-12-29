@@ -28,15 +28,18 @@ Server mode needs root. If you are not root, the script re-runs itself with `sud
 
 ## Recommended order
 
-Press Enter to keep the default choice on each question. The program runs the SSH checks itself.
+Press Enter to keep the default choice on each question. Type `0` to go back. The program runs the SSH checks itself.
 
-1. On this computer: **This computer** → **Set up a new server connection**.
-2. On the server: **Remote server** → **Quick harden**. Keep that window open.
-3. If the server asks for a public key: on this computer choose **Show public key to copy**, then paste that line into the server window.
-4. On this computer: **Get the server check code**, then type that code into the server program.
-5. On the server: allow turning off password and root login.
-6. On this computer: **Check that password login is off**.
-7. Close the server session only after that check passes.
+First-time setup always starts on this computer.
+
+1. On this computer: **This computer** → **Set up a new server connection**. The program copies the key with the current server password and checks key login.
+2. Only after **Key login works**: on the server choose **Remote server** → **Quick harden**. Keep that window open.
+3. On this computer: **Get the server check code**, then type that code into the server program.
+4. On the server: allow turning off password and root login.
+5. On this computer: **Check that password login is off**.
+6. Close the server session only after that check passes.
+
+Do not start on the server first. Do not turn off passwords before key login works.
 
 ## What it writes
 

@@ -55,6 +55,17 @@ hint() {
   say "$*"
 }
 
+is_back() {
+  case "${1-}" in
+    0|b|B|back|Back|BACK) return 0 ;;
+  esac
+  return 1
+}
+
+cancelled() {
+  say "Cancelled."
+}
+
 step() {
   blank
   say "---- $* ----"
@@ -64,15 +75,23 @@ pick_alias() {
   _pick_prompt="$1"
   _pick_count=0
   _pick_aliases="$(list_aliases)"
-  [ -n "$_pick_aliases" ] || return 1
+  if [ -z "$_pick_aliases" ]; then
+    say "No saved servers yet."
+    return 1
+  fi
 
   for _pick_alias in $_pick_aliases; do
     _pick_count=$((_pick_count + 1))
     eval "_pick_item_${_pick_count}=\$_pick_alias"
     say "${_pick_count}. ${_pick_alias}  $(config_value "$_pick_alias" User)@$(config_value "$_pick_alias" HostName)"
   done
+  say "0. Back"
 
   ask "$_pick_prompt" "1"
+  if is_back "$REPLY"; then
+    cancelled
+    return 1
+  fi
   case "$REPLY" in
     ''|*[!0-9]*)
       if alias_exists "$REPLY"; then
@@ -115,8 +134,9 @@ ask_yn() {
     case "$_yn_value" in
       y|Y|yes|YES) return 0 ;;
       n|N|no|NO) return 1 ;;
+      0|b|B|back|Back|BACK) return 1 ;;
     esac
-    say "Please answer y or n."
+    say "Please answer y or n. 0 means Back."
   done
 }
 
@@ -393,9 +413,30 @@ client_generate_key() {
   _gk_key="${SSH_DIR}/${_gk_alias}_key"
 
   if [ -e "$_gk_key" ] || [ -e "${_gk_key}.pub" ]; then
-    say "Key already exists: ${_gk_key}"
-    say "Refusing to overwrite. Choose another Host alias."
-    return 1
+    say "A key for this name already exists: ${_gk_key}"
+    say "The program never overwrites keys."
+    say "1. Use the existing key and continue"
+    say "2. Remove the old local key and create a new one"
+    say "0. Back"
+    ask "Select" "1"
+    case "$REPLY" in
+      1)
+        KEY_PATH="$_gk_key"
+        if [ ! -f "${_gk_key}.pub" ]; then
+          say "Public key file is missing."
+          return 1
+        fi
+        PUBKEY="$(cat "${_gk_key}.pub")"
+        return 0
+        ;;
+      2)
+        rm -f "$_gk_key" "${_gk_key}.pub"
+        ;;
+      *)
+        cancelled
+        return 1
+        ;;
+    esac
   fi
 
   ensure_ssh_dir
@@ -419,48 +460,32 @@ client_install_key() {
   _ik_pub="$5"
 
   blank
-  say "Install the public key on the server"
-  hint "Press Enter to use the recommended option."
-  say "1. Copy automatically. You type the server password once."
-  say "2. I will paste the key later in this program on the server"
-  say "3. Other ways"
+  say "Copy the public key to the server"
+  say "This is the safe first step. The program copies the key for you."
+  say "You only type the current password of ${_ik_user} on the server."
+  hint "Press Enter to continue. 0 = Back."
+  say "1. Copy the key now with the server password"
   say "0. Back"
   ask "Select" "1"
-  case "$REPLY" in
-    1)
-      need_cmd ssh-copy-id
-      say "The server will ask for the login password of ${_ik_user}."
-      say "If you just created ${_ik_user} on the server, type that new password."
-      say "This program does not store the password."
-      if ssh-copy-id -i "${SSH_DIR}/${_ik_alias}_key.pub" -p "$_ik_port" "${_ik_user}@${_ik_host}"; then
-        say "Public key installed."
-        return 0
-      fi
-      say "Automatic copy failed. Choose another way."
-      return 1
-      ;;
-    2)
-      blank
-      say "On the server, start this same program and choose Remote server."
-      say "When it asks for the public key, paste this one line:"
-      blank
-      say "$_ik_pub"
-      blank
-      hint "A public key starts with ssh-ed25519. Never paste the private key."
-      ask_yn "Is the public key installed on the server now?" "y" || return 1
-      return 0
-      ;;
-    3)
-      blank
-      say "Public key, safe to copy:"
-      say "$_ik_pub"
-      say "Install it for user ${_ik_user} on the server, then come back here."
-      ask_yn "Is the public key installed on the server now?" "n" || return 1
-      return 0
-      ;;
-    0) return 1 ;;
-    *) say "Unknown option."; return 1 ;;
-  esac
+  if is_back "$REPLY"; then
+    cancelled
+    return 1
+  fi
+  if [ "$REPLY" != "1" ]; then
+    say "Unknown option."
+    return 1
+  fi
+
+  need_cmd ssh-copy-id
+  say "The server will ask for the login password of ${_ik_user}."
+  say "This program does not store the password."
+  if ssh-copy-id -i "${SSH_DIR}/${_ik_alias}_key.pub" -p "$_ik_port" "${_ik_user}@${_ik_host}"; then
+    say "Public key installed."
+    return 0
+  fi
+  say "The key was not copied."
+  say "Check the IP, login user, and password. Then try again."
+  return 1
 }
 
 unlock_alias_key() {
@@ -529,9 +554,12 @@ client_setup_new_host() {
 
   blank
   say "Set up a new server connection"
-  hint "Press Enter to keep the value in [brackets]."
+  say "Start here, on this computer. Do not start on the server."
+  say "This step creates a key and copies it to the server with the current password."
+  hint "Press Enter to keep the value in [brackets]. Type 0 to go back."
   ask "Short name for this server" "my_server"
   _alias="$REPLY"
+  is_back "$_alias" && { cancelled; return 0; }
   valid_alias "$_alias" || { say "Use letters, digits, dot, _ or -."; return 0; }
   if alias_exists "$_alias"; then
     say "This name is already saved."
@@ -540,15 +568,19 @@ client_setup_new_host() {
 
   ask "Server IP or hostname" ""
   _host="$REPLY"
+  is_back "$_host" && { cancelled; return 0; }
   [ -n "$_host" ] || { say "Server IP or hostname is required."; return 0; }
 
   ask "Port" "22"
   _port="$REPLY"
-  hint "If the server program created a user, for example test_user, type that name here."
+  is_back "$_port" && { cancelled; return 0; }
+  hint "Use the user you can already log in as. For a new VPS this is often root."
   ask "Login user on the server" "root"
   _user="$REPLY"
+  is_back "$_user" && { cancelled; return 0; }
   ask "Description" "$_alias"
   _desc="$REPLY"
+  is_back "$_desc" && { cancelled; return 0; }
 
   if ask_yn "Protect the private key with a passphrase?" "y"; then
     _pass="yes"
@@ -561,14 +593,15 @@ client_setup_new_host() {
   blank
   say "Key created."
   say "The private key stays on this computer and is never shown."
-  show_public_key "$PUBKEY"
-  hint "If the server later asks for a public key, paste this same line there."
 
   while :; do
     if client_install_key "$_alias" "$_host" "$_user" "$_port" "$PUBKEY"; then
       break
     fi
-    ask_yn "Try another way to install the key?" "y" || return 0
+    say "1. Try again"
+    say "0. Back"
+    ask "Select" "1"
+    is_back "$REPLY" && { cancelled; return 0; }
   done
 
   write_alias_block "$_alias" "$_host" "$_user" "$_port" "$KEY_PATH" "$_desc"
@@ -576,17 +609,19 @@ client_setup_new_host() {
   say "Saved connection ${_alias}."
 
   if ! client_test_key "$_alias"; then
+    say "The connection is saved, but key login is not working yet."
+    say "Do not start hardening on the server."
     pause
     return 0
   fi
 
   blank
-  say "This computer can already log in with the key."
-  say "Next:"
-  say "  1. Leave this program as is."
+  say "Step 1 is done. This computer can log in with the key."
+  say "Next, and only now:"
+  say "  1. Keep this computer program open or come back to it later."
   say "  2. On the server, start this same program."
   say "  3. Choose Remote server, then Quick harden."
-  say "  4. Keep the server window open until this program finishes the checks."
+  say "  4. Keep the server window open until the checks finish."
   pause
 }
 
@@ -606,7 +641,7 @@ client_show_pubkey() {
   blank
   say "Show the public key to copy"
   hint "Use this when the server program asks you to paste a public key."
-  pick_alias "Server number" || { say "No saved servers yet. First choose Set up a new server connection."; pause; return 0; }
+  pick_alias "Server number" || return 0
   _alias="$PICKED_ALIAS"
   _pub="$(alias_pubkey "$_alias" || true)"
   if [ -z "$_pub" ]; then
@@ -626,19 +661,24 @@ client_show_pubkey() {
 client_edit_host() {
   blank
   say "Edit a saved server"
-  pick_alias "Server number" || { pause; return 0; }
+  pick_alias "Server number" || return 0
   _alias="$PICKED_ALIAS"
 
   show_alias_block "$_alias"
   blank
+  hint "Press Enter to keep the current value. Type 0 to go back."
   ask "HostName" "$(config_value "$_alias" HostName)"
   _host="$REPLY"
+  is_back "$_host" && { cancelled; return 0; }
   ask "User" "$(config_value "$_alias" User)"
   _user="$REPLY"
+  is_back "$_user" && { cancelled; return 0; }
   ask "Port" "$(config_value "$_alias" Port)"
   _port="$REPLY"
+  is_back "$_port" && { cancelled; return 0; }
   ask "IdentityFile" "$(config_value "$_alias" IdentityFile)"
   _identity="$REPLY"
+  is_back "$_identity" && { cancelled; return 0; }
 
   write_alias_block "$_alias" "$_host" "$_user" "$_port" "$_identity" "$_alias"
   say "Updated Host ${_alias}."
@@ -651,18 +691,20 @@ client_edit_host() {
 
 client_remove_host() {
   blank
-  say "Remove host and local keys"
-  say "This deletes the Host alias and the matching local key files."
+  say "Remove a server and its keys"
+  say "This deletes the saved connection and the matching local key files."
   say "The public key on the server is not removed."
+  hint "0 = Back"
 
   _aliases="$(list_aliases)"
   if [ -n "$_aliases" ]; then
-    pick_alias "Server number" || { pause; return 0; }
+    pick_alias "Server number" || return 0
     _alias="$PICKED_ALIAS"
   else
     say "No saved servers. You can still remove leftover key files."
     ask "Short name to remove" ""
     _alias="$REPLY"
+    is_back "$_alias" && { cancelled; return 0; }
     valid_alias "$_alias" || { say "Invalid name."; pause; return 0; }
   fi
 
@@ -758,7 +800,7 @@ client_get_challenge_code() {
   blank
   say "Get the server check code"
   hint "Do this while the server program is waiting for the code."
-  pick_alias "Server number" || { say "No saved servers yet."; pause; return 0; }
+  pick_alias "Server number" || return 0
   _alias="$PICKED_ALIAS"
 
   say "Connecting to ${_alias} and reading the check code..."
@@ -787,7 +829,7 @@ client_verify_hardening() {
   blank
   say "Check that password login is off"
   hint "This program runs the checks. You do not need to type SSH commands."
-  pick_alias "Server number" || { say "No saved servers yet."; pause; return 0; }
+  pick_alias "Server number" || return 0
   _alias="$PICKED_ALIAS"
 
   if client_test_key "$_alias"; then
@@ -825,6 +867,7 @@ client_menu() {
     say "This computer"
     hint "Press Enter to choose the first option."
     say "1. Set up a new server connection"
+    hint "Start here. Finish this before opening the program on the server."
     say "2. Show public key to copy"
     say "3. Get the server check code"
     say "4. Check that password login is off"
@@ -942,31 +985,13 @@ user_has_authorized_keys() {
 
 read_pubkey() {
   blank
-  say "Now paste the PUBLIC key from YOUR computer."
-  say "Do not create a key on the server. The key is created on the computer."
-  blank
-  say "On your computer, do this:"
-  say "  1. Open this same program."
-  say "  2. Choose: This computer"
-  say "  3. If this server is not saved yet:"
-  say "       Choose: Set up a new server connection"
-  say "       Short name: any name, for example test_server"
-  say "       IP: the IP of THIS server"
-  say "       Login user: ${TARGET_USER}"
-  say "       Password: the password you just created for ${TARGET_USER}"
-  say "  4. If this server is already saved:"
-  say "       Choose: Show public key to copy"
-  say "       Select this server"
-  say "       If the saved login user is not ${TARGET_USER}, edit the saved server first"
-  say "  5. Copy the long line that starts with ssh-ed25519"
-  say "  6. Come back to THIS server window"
-  say "  7. Paste that line below and press Enter"
-  blank
-  say "The public key looks like this:"
-  say "  ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExamplePublicKeyData user@host"
-  say "Do not paste the private key, the fingerprint, or the picture of the key."
-  blank
+  say "Paste the PUBLIC key from YOUR computer."
+  say "Type 0 to go back."
   ask "Public key" ""
+  if is_back "$REPLY"; then
+    cancelled
+    return 1
+  fi
   PUBKEY="$REPLY"
   valid_pubkey "$PUBKEY" || { say "That does not look like a public key. Copy the line that starts with ssh-ed25519."; return 1; }
   return 0
@@ -986,6 +1011,7 @@ create_or_select_user() {
     say "1. Use the current user: ${_csu_current}"
     say "2. Create a new user"
     say "3. Choose another existing user"
+    say "0. Back"
     ask "Select" "1"
     case "$REPLY" in
       1)
@@ -996,24 +1022,30 @@ create_or_select_user() {
       3)
         ask "Login user" "$_csu_current"
         TARGET_USER="$REPLY"
+        is_back "$TARGET_USER" && { cancelled; return 1; }
         id "$TARGET_USER" >/dev/null 2>&1 || { say "Unknown user."; return 1; }
         return 0
         ;;
       2) ;;
+      0) cancelled; return 1 ;;
       *) say "Unknown option."; return 1 ;;
     esac
   else
-    say "1. Create a new user"
-    say "2. Choose an existing user"
+    say "Use the same login user that you saved on the computer."
+    say "1. Choose an existing user"
+    say "2. Create a new user"
+    say "0. Back"
     ask "Select" "1"
     case "$REPLY" in
-      2)
+      1)
         ask "Login user" "${_csu_current:-root}"
         TARGET_USER="$REPLY"
+        is_back "$TARGET_USER" && { cancelled; return 1; }
         id "$TARGET_USER" >/dev/null 2>&1 || { say "Unknown user."; return 1; }
         return 0
         ;;
-      1) ;;
+      2) ;;
+      0) cancelled; return 1 ;;
       *) say "Unknown option."; return 1 ;;
     esac
   fi
@@ -1021,6 +1053,7 @@ create_or_select_user() {
   while :; do
       ask "New login name" "deploy"
       _login="$REPLY"
+      is_back "$_login" && { cancelled; return 1; }
       if ! valid_login "$_login"; then
         say "Use a Unix name: lowercase, digits, _ or -, not root."
         continue
@@ -1070,11 +1103,13 @@ create_or_select_user() {
       TARGET_USER="$_login"
       blank
       say "Created user: ${_login}"
-      say "Remember these details. You will type them on your computer:"
+      say "This new user does not have your computer key yet."
+      say "Stop here and finish step 1 on the computer:"
+      say "  This computer → Set up a new server connection"
       say "  Login user: ${_login}"
       say "  Password: the password you just entered"
-      say "This password is for sudo, the server console, and the first key copy."
-      say "After setup, SSH will accept only the key."
+      say "The computer program will copy the key with that password."
+      say "Then come back to this server program."
       return 0
     done
 }
@@ -1085,24 +1120,61 @@ server_install_key_step() {
   if user_has_authorized_keys "$TARGET_USER"; then
     blank
     say "User ${TARGET_USER} already has an SSH key installed."
-    hint "If you already copied the key from your computer, press Enter."
+    hint "If the computer already copied the key, press Enter."
     say "1. Keep the current key and continue"
     say "2. Paste another public key"
+    say "0. Back"
     ask "Select" "1"
     case "$REPLY" in
       1)
         say "Keeping the installed key."
         return 0
         ;;
-      2) ;;
+      2)
+        read_pubkey || return 1
+        install_authorized_key "$TARGET_USER" "$PUBKEY"
+        say "Public key installed for ${TARGET_USER}."
+        return 0
+        ;;
+      0) cancelled; return 1 ;;
       *) say "Unknown option."; return 1 ;;
     esac
   fi
 
-  read_pubkey || return 1
-  install_authorized_key "$TARGET_USER" "$PUBKEY"
-  say "Public key installed for ${TARGET_USER}."
-  return 0
+  blank
+  say "User ${TARGET_USER} has no SSH key yet."
+  say "Do not paste a key here as the first step."
+  say "Go to YOUR computer and finish step 1:"
+  say "  1. Start this same program"
+  say "  2. Choose This computer"
+  say "  3. Choose Set up a new server connection"
+  say "  4. Login user: ${TARGET_USER}"
+  say "  5. Type the current password when asked"
+  say "The computer will copy the key. Then return here."
+  blank
+  say "1. I finished step 1 on the computer. Check again"
+  say "2. Advanced: paste a public key manually"
+  say "0. Back"
+  ask "Select" "1"
+  case "$REPLY" in
+    1)
+      if user_has_authorized_keys "$TARGET_USER"; then
+        say "A key is now installed for ${TARGET_USER}."
+        return 0
+      fi
+      say "Still no key for ${TARGET_USER}."
+      say "Finish the computer step first. Hardening will not continue."
+      return 1
+      ;;
+    2)
+      read_pubkey || return 1
+      install_authorized_key "$TARGET_USER" "$PUBKEY"
+      say "Public key installed for ${TARGET_USER}."
+      return 0
+      ;;
+    0) cancelled; return 1 ;;
+    *) say "Unknown option."; return 1 ;;
+  esac
 }
 
 server_challenge1() {
@@ -1126,7 +1198,14 @@ server_challenge1() {
   say "A plain yes is not accepted."
   while :; do
     blank
+    hint "Type 0 to go back."
     ask "Enter the check code" ""
+    if is_back "$REPLY"; then
+      rm -f "$_ch_file"
+      cancelled
+      CHALLENGE1_PASSED=0
+      return 1
+    fi
     if [ "$REPLY" = "$CHALLENGE_CODE" ]; then
       rm -f "$_ch_file"
       CHALLENGE1_PASSED=1
@@ -1237,7 +1316,31 @@ server_audit() {
   pause
 }
 
+server_ready_gate() {
+  blank
+  say "Before hardening"
+  say "Start on THIS COMPUTER first."
+  say "The computer must already show: Key login works."
+  say "Only then continue on this server."
+  blank
+  say "1. No. I will start on the computer first"
+  say "2. Yes. The computer already logs in with the key"
+  say "0. Back"
+  ask "Select" "1"
+  case "$REPLY" in
+    2) return 0 ;;
+    0) cancelled; return 1 ;;
+    *)
+      say "Go to your computer, run this program, and choose This computer."
+      say "Do not turn off passwords until key login works."
+      return 1
+      ;;
+  esac
+}
+
 server_quick_harden() {
+  server_ready_gate || { pause; return 0; }
+
   blank
   say "Quick harden"
   hint "Press Enter to keep the recommended choice on each question."
@@ -1245,10 +1348,10 @@ server_quick_harden() {
   say "You will switch between this server window and the same program on your computer."
   say "You will not need to type SSH commands."
 
-  create_or_select_user || { pause; return 0; }
-  server_install_key_step || { pause; return 0; }
-  server_challenge1 || { pause; return 0; }
-  server_apply_hardening || { pause; return 0; }
+  create_or_select_user || return 0
+  server_install_key_step || return 0
+  server_challenge1 || return 0
+  server_apply_hardening || return 0
   server_challenge2 || true
   pause
 }
@@ -1302,13 +1405,14 @@ server_menu() {
     say "Remote server"
     hint "Press Enter to start the recommended setup."
     say "1. Quick harden"
+    hint "Only after this computer already logs in with a key."
     say "2. Manual steps"
     say "3. Show current SSH access"
     say "0. Back"
     ask "Select" "1"
     case "$REPLY" in
       1) server_quick_harden ;;
-      2) server_manual ;;
+      2) server_ready_gate || { pause; continue; }; server_manual ;;
       3) server_audit ;;
       0) return 0 ;;
       *) say "Unknown option." ;;
@@ -1332,9 +1436,12 @@ main() {
   while :; do
     banner
     say "Where are you running this?"
-    hint "Press Enter to choose the first option."
-    say "1. This computer  — set up a connection to a server"
-    say "2. Remote server  — I am already logged into the server"
+    say "First-time setup always starts on this computer."
+    say "  Step 1. This computer: create a key and copy it with the current password."
+    say "  Step 2. Remote server: turn off password login only after key login works."
+    hint "Press Enter to start on this computer."
+    say "1. This computer  — start here"
+    say "2. Remote server  — only after step 1 is done"
     say "0. Exit"
     ask "Select" "1"
     case "$REPLY" in
