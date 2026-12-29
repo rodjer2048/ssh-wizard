@@ -445,6 +445,16 @@ alias_login() {
   printf '%s@%s:%s' "$(config_value "$1" User)" "$(config_value "$1" HostName)" "$(alias_port "$1")"
 }
 
+alias_description_label() {
+  _adl_alias="$1"
+  _adl_desc="$(alias_description "$_adl_alias")"
+  if [ -z "$_adl_desc" ] || [ "$_adl_desc" = "$_adl_alias" ]; then
+    printf '%s' '-'
+  else
+    printf '%s' "$_adl_desc"
+  fi
+}
+
 alias_name_width() {
   _anw=12
   for _anw_alias in $(list_aliases); do
@@ -452,33 +462,64 @@ alias_name_width() {
       _anw="${#_anw_alias}"
     fi
   done
-  if [ "$_anw" -gt 28 ]; then
-    _anw=28
+  if [ "$_anw" -gt 24 ]; then
+    _anw=24
   fi
   printf '%s' "$_anw"
+}
+
+alias_login_width() {
+  _alw=16
+  for _alw_alias in $(list_aliases); do
+    _alw_login="$(alias_login "$_alw_alias")"
+    if [ "${#_alw_login}" -gt "$_alw" ]; then
+      _alw="${#_alw_login}"
+    fi
+  done
+  if [ "$_alw" -gt 32 ]; then
+    _alw=32
+  fi
+  printf '%s' "$_alw"
+}
+
+print_alias_header() {
+  _pah_name_width="$1"
+  _pah_login_width="$2"
+  if use_color; then
+    printf '      %s  %s  %s\n' \
+      "$(paint '2' "$(printf "%-${_pah_name_width}s" "Name")")" \
+      "$(paint '2' "$(printf "%-${_pah_login_width}s" "Login")")" \
+      "$(paint '2' "Description")"
+  else
+    printf '      %-*s  %-*s  %s\n' "$_pah_name_width" "Name" "$_pah_login_width" "Login" "Description"
+  fi
 }
 
 print_alias_row() {
   _par_num="$1"
   _par_alias="$2"
   _par_width="$3"
+  _par_login_width="${4:-$(alias_login_width)}"
   _par_login="$(alias_login "$_par_alias")"
+  _par_desc="$(alias_description_label "$_par_alias")"
   if [ -n "$_par_num" ]; then
     if use_color; then
-      printf '  %s  %s  %s\n' \
+      printf '  %s  %s  %s  %s\n' \
         "$(paint '36' "$(printf '%2s' "$_par_num")")" \
         "$(paint '1' "$(printf "%-${_par_width}s" "$_par_alias")")" \
-        "$(paint '2' "$_par_login")"
+        "$(paint '2' "$(printf "%-${_par_login_width}s" "$_par_login")")" \
+        "$_par_desc"
     else
-      printf '  %2s. %-*s  %s\n' "$_par_num" "$_par_width" "$_par_alias" "$_par_login"
+      printf '  %2s. %-*s  %-*s  %s\n' "$_par_num" "$_par_width" "$_par_alias" "$_par_login_width" "$_par_login" "$_par_desc"
     fi
   else
     if use_color; then
-      printf '  %s  %s\n' \
+      printf '      %s  %s  %s\n' \
         "$(paint '1' "$(printf "%-${_par_width}s" "$_par_alias")")" \
-        "$(paint '2' "$_par_login")"
+        "$(paint '2' "$(printf "%-${_par_login_width}s" "$_par_login")")" \
+        "$_par_desc"
     else
-      printf '  %-*s  %s\n' "$_par_width" "$_par_alias" "$_par_login"
+      printf '      %-*s  %-*s  %s\n' "$_par_width" "$_par_alias" "$_par_login_width" "$_par_login" "$_par_desc"
     fi
   fi
 }
@@ -493,10 +534,12 @@ pick_alias() {
   fi
 
   _pick_width="$(alias_name_width)"
+  _pick_login_width="$(alias_login_width)"
+  print_alias_header "$_pick_width" "$_pick_login_width"
   for _pick_alias in $_pick_aliases; do
     _pick_count=$((_pick_count + 1))
     eval "_pick_item_${_pick_count}=\$_pick_alias"
-    print_alias_row "$_pick_count" "$_pick_alias" "$_pick_width"
+    print_alias_row "$_pick_count" "$_pick_alias" "$_pick_width" "$_pick_login_width"
   done
   menu_back
 
@@ -534,10 +577,12 @@ pick_aliases_multi() {
   fi
 
   _pam_width="$(alias_name_width)"
+  _pam_login_width="$(alias_login_width)"
+  print_alias_header "$_pam_width" "$_pam_login_width"
   for _pam_alias in $_pam_aliases; do
     _pam_count=$((_pam_count + 1))
     eval "_pam_item_${_pam_count}=\$_pam_alias"
-    print_alias_row "$_pam_count" "$_pam_alias" "$_pam_width"
+    print_alias_row "$_pam_count" "$_pam_alias" "$_pam_width" "$_pam_login_width"
   done
   menu_item "a" "All saved servers"
   menu_back
@@ -720,6 +765,33 @@ config_value() {
   ' "$SSH_CONFIG"
 }
 
+alias_description() {
+  _ad_alias="$1"
+  [ -f "$SSH_CONFIG" ] || return 0
+  awk -v alias="$_ad_alias" '
+    /^# ssh-setup:/ {
+      desc = $0
+      sub(/^# ssh-setup:[[:space:]]*/, "", desc)
+      pending = 1
+      next
+    }
+    /^[[:space:]]*$/ { next }
+    $1 == "Host" {
+      if (pending) {
+        for (i = 2; i <= NF; i++) {
+          if ($i == alias) {
+            print desc
+            exit
+          }
+        }
+      }
+      pending = 0
+      next
+    }
+    { pending = 0 }
+  ' "$SSH_CONFIG"
+}
+
 write_alias_block() {
   _wa_alias="$1"
   _wa_host="$2"
@@ -732,19 +804,8 @@ write_alias_block() {
   touch "$SSH_CONFIG"
   chmod 600 "$SSH_CONFIG"
 
-  _tmp="${SSH_CONFIG}.ssh-setup.tmp"
   if alias_exists "$_wa_alias"; then
-    awk -v alias="$_wa_alias" '
-      $1 == "Host" {
-        inblock = 0
-        for (i = 2; i <= NF; i++) if ($i == alias) inblock = 1
-        if (inblock) next
-      }
-      inblock && $1 ~ /^(Host|Match)$/ { inblock = 0 }
-      inblock { next }
-      { print }
-    ' "$SSH_CONFIG" > "$_tmp"
-    mv "$_tmp" "$SSH_CONFIG"
+    remove_alias_block "$_wa_alias"
   fi
 
   {
@@ -773,7 +834,9 @@ update_alias_user() {
   [ -n "$_uu_host" ] || return 1
   [ -n "$_uu_port" ] || _uu_port="22"
   [ -n "$_uu_identity" ] || return 1
-  write_alias_block "$_uu_alias" "$_uu_host" "$_uu_user" "$_uu_port" "$_uu_identity" "$_uu_alias"
+  _uu_desc="$(alias_description "$_uu_alias")"
+  [ -n "$_uu_desc" ] || _uu_desc="$_uu_alias"
+  write_alias_block "$_uu_alias" "$_uu_host" "$_uu_user" "$_uu_port" "$_uu_identity" "$_uu_desc"
 }
 
 display_or_dash() {
@@ -792,6 +855,7 @@ show_alias_block() {
   kv "Port" "$(alias_port "$_sa_alias")"
   kv "IdentityFile" "$(display_or_dash "$(config_value "$_sa_alias" IdentityFile)")"
   kv "IdentitiesOnly" "yes"
+  kv "Description" "$(alias_description_label "$_sa_alias")"
 }
 
 expand_identity_path() {
@@ -1579,16 +1643,13 @@ client_show_hosts() {
   step "Saved servers"
   _found=0
   _show_width="$(alias_name_width)"
+  _show_login_width="$(alias_login_width)"
   if [ -n "$(list_aliases)" ]; then
-    if use_color; then
-      printf '  %s  %s\n' "$(paint '2' "$(printf "%-${_show_width}s" "Name")")" "$(paint '2' "Login")"
-    else
-      printf '  %-*s  %s\n' "$_show_width" "Name" "Login"
-    fi
+    print_alias_header "$_show_width" "$_show_login_width"
   fi
   for _alias in $(list_aliases); do
     _found=1
-    print_alias_row "" "$_alias" "$_show_width"
+    print_alias_row "" "$_alias" "$_show_width" "$_show_login_width"
   done
   [ "$_found" -eq 1 ] || warn "No servers saved yet."
   pause
@@ -1614,8 +1675,14 @@ client_edit_host() {
   ask "IdentityFile" "$(config_value "$_alias" IdentityFile)"
   _identity="$REPLY"
   is_back "$_identity" && { cancelled; return 0; }
+  _desc="$(alias_description "$_alias")"
+  [ -n "$_desc" ] || _desc="$_alias"
+  ask "Description" "$_desc"
+  _desc="$REPLY"
+  is_back "$_desc" && { cancelled; return 0; }
+  [ -n "$_desc" ] || _desc="$_alias"
 
-  write_alias_block "$_alias" "$_host" "$_user" "$_port" "$_identity" "$_alias"
+  write_alias_block "$_alias" "$_host" "$_user" "$_port" "$_identity" "$_desc"
   ok "Updated Host ${_alias}."
 
   if ask_yn "Test key login now?" "y"; then
@@ -2621,6 +2688,94 @@ client_manage_saved() {
   manage_server_menu "$PICKED_ALIAS"
 }
 
+connect_alias() {
+  _ca_alias="$1"
+  if ! alias_exists "$_ca_alias"; then
+    bad "Unknown server: ${_ca_alias}"
+    return 1
+  fi
+  need_cmd ssh
+  blank
+  info "Connecting to ${_ca_alias}  $(alias_login "$_ca_alias")"
+  hint "Type exit to return here."
+  blank
+  if ssh "$_ca_alias"; then
+    UI_READY_CLEAR=1
+    return 0
+  fi
+  warn "Connection to ${_ca_alias} ended with an error."
+  pause
+  return 1
+}
+
+connect_menu() {
+  need_cmd ssh
+  while :; do
+    page "Connect" "Pick a saved server and sign in."
+    show_menu_error
+    _cm_aliases="$(list_aliases)"
+    if [ -z "$_cm_aliases" ]; then
+      warn "No saved servers yet."
+      hint "Use Setup to create the first connection."
+      pause
+      return 0
+    fi
+
+    _cm_count=0
+    _cm_width="$(alias_name_width)"
+    _cm_login_width="$(alias_login_width)"
+    print_alias_header "$_cm_width" "$_cm_login_width"
+    for _cm_alias in $_cm_aliases; do
+      _cm_count=$((_cm_count + 1))
+      eval "_cm_item_${_cm_count}=\$_cm_alias"
+      print_alias_row "$_cm_count" "$_cm_alias" "$_cm_width" "$_cm_login_width"
+    done
+    menu_back
+    menu_help
+    ask "Server number" "1"
+    if is_back "$REPLY"; then
+      UI_READY_CLEAR=1
+      return 0
+    fi
+    case "$REPLY" in
+      ''|*[!0-9]*)
+        if alias_exists "$REPLY"; then
+          connect_alias "$REPLY" || true
+          continue
+        fi
+        unknown "Unknown server."
+        continue
+        ;;
+    esac
+    if [ "$REPLY" -ge 1 ] && [ "$REPLY" -le "$_cm_count" ]; then
+      eval "_cm_picked=\$_cm_item_${REPLY}"
+      connect_alias "$_cm_picked" || true
+    else
+      unknown "Unknown server."
+    fi
+  done
+}
+
+setup_entry() {
+  while :; do
+    page "Setup" "First-time setup starts on this computer."
+    hint "The remote server menu is for local management and repair."
+    blank
+    show_menu_error
+    menu_item 1 "This computer" default
+    menu_item 2 "Remote server"
+    menu_back
+    menu_help
+    ask "Select" "1"
+    case "$REPLY" in
+      1) client_menu ;;
+      2) server_menu ;;
+      0) UI_READY_CLEAR=1; return 0 ;;
+      *) unknown ;;
+    esac
+  done
+}
+
 client_menu() {
   while :; do
     page "This computer" "Keys, saved servers, and remote setup from this machine."
@@ -3095,8 +3250,8 @@ server_menu() {
 
 usage() {
   ui_init
-  say "Usage: $0 [--client|--server|--help]"
-  say "Numbered-menu wizard for SSH keys and server setup."
+  say "Usage: $0 [--connect [alias]|--setup|--client|--server|--help]"
+  say "Connect to saved SSH servers, or set up keys and aliases."
 }
 
 main() {
@@ -3104,23 +3259,30 @@ main() {
   need_cmd ssh
   case "${1-}" in
     --help|-h) usage; exit 0 ;;
+    --connect)
+      if [ -n "${2-}" ]; then
+        connect_alias "$2"
+        exit $?
+      fi
+      connect_menu
+      exit 0
+      ;;
+    --setup) setup_entry; exit 0 ;;
     --client) client_menu; exit 0 ;;
     --server) server_menu; exit 0 ;;
   esac
 
   while :; do
-    page "Where are you running this?" "First-time setup starts on this computer."
-    hint "The remote server menu is for local management and repair."
-    blank
+    page "ssh-setup" "Connect to a saved server, or set one up."
     show_menu_error
-    menu_item 1 "This computer" default
-    menu_item 2 "Remote server"
+    menu_item 1 "Connect" default
+    menu_item 2 "Setup"
     menu_back "Exit"
     menu_help
     ask "Select" "1"
     case "$REPLY" in
-      1) client_menu ;;
-      2) server_menu ;;
+      1) connect_menu ;;
+      2) setup_entry ;;
       0) blank; ok "Bye."; exit 0 ;;
       *) unknown ;;
     esac

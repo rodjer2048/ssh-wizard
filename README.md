@@ -12,9 +12,22 @@ On this computer:
 bash start.sh
 ```
 
-Or:
+The first screen is:
+
+1. **Connect** — pick a saved server by number and sign in
+2. **Setup** — keys, aliases, and server hardening
+
+Quick connect, including a later shell alias or app launcher:
 
 ```bash
+bash start.sh --connect
+bash start.sh --connect test_server_8
+```
+
+Open setup directly:
+
+```bash
+bash start.sh --setup
 bash start.sh --client
 ```
 
@@ -58,6 +71,9 @@ Client:
 - `~/.ssh/<alias>_key`
 - `~/.ssh/<alias>_key.pub`
 - `Host <alias>` block in `~/.ssh/config`
+- a `# ssh-setup: ...` comment above that block, with the description
+
+The description is shown in **Connect**, **Show saved servers**, and the other server lists. If it was left as the alias name, the list shows `-`.
 
 An already working key can stay in its current file. The alias then points at that `IdentityFile`.
 
