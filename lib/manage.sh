@@ -825,7 +825,7 @@ manage_server_menu() {
     bad "Server actions are blocked until key login works."
     hint "Check the saved user, key, IP, and port."
     hint "On this computer, also check User, IdentityFile, HostName, and Port."
-    hint "If SSH is already closed, use the provider console and Repair SSH while already logged into the VPS."
+    hint "If SSH is already closed, use the provider console and Setup → VPS."
     pause
     return 0
   fi

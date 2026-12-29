@@ -76,13 +76,13 @@ connect_menu() {
 
 setup_entry() {
   while :; do
-    page "Setup" "Choose where you are sitting right now."
+    page "Setup" "Where are you running this program?"
     show_menu_error
-    menu_item 1 "Set up or manage a server from this computer" default
-    hint "    Start here for first-time setup. You are on your laptop or desktop."
+    menu_item 1 "My computer" default
+    hint "    Start here. Set up keys and manage the server from this machine."
     blank
-    menu_item 2 "Repair SSH while already logged into the VPS"
-    hint "    Use this only in the provider console, when this program is running on the server."
+    menu_item 2 "VPS"
+    hint "    You are already on the server, usually in the provider console."
     menu_back
     menu_help
     ask "Select" "1"
@@ -97,7 +97,7 @@ setup_entry() {
 
 client_menu() {
   while :; do
-    page "From this computer" "Keys, saved servers, and remote setup from this machine."
+    page "My computer" "Keys, saved servers, and remote setup from this machine."
     show_menu_error
     menu_item 1 "Set up a new server connection" default
     menu_item 2 "Manage a saved server"

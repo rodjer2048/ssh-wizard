@@ -45,7 +45,7 @@ Press Enter to keep the default choice on each question. Type `0` to go back. Th
 
 First-time setup always starts on this computer.
 
-1. Choose **Set up or manage a server from this computer**, then **Set up a new server connection**. Use **Repair SSH while already logged into the VPS** only when this program is running on the server itself, usually in the provider console.
+1. Choose **My computer**, then **Set up a new server connection**. Use **VPS** only when this program is running on the server itself, usually in the provider console. On the VPS you can also paste a public key from your computer into `authorized_keys`.
 2. Choose how you can sign in now:
    - **I have a login and password** — create a key and copy it with the current server password.
    - **I need a public SSH key first** — create a key, paste the public key in the VPS panel, then enter IP, port, and login.
@@ -67,7 +67,7 @@ Later changes use **Manage a saved server**. You do not need to create the conne
 
 **Audit SSH access** is also a separate menu item. It can check one saved server, several servers, or all saved servers at once.
 
-If SSH from this computer no longer works, use the provider console and **Repair SSH while already logged into the VPS** → **Repair access**.
+If SSH from this computer no longer works, use the provider console and **VPS** → **Paste a public key** or **Repair access**.
 
 Do not start on the server first. Do not turn off passwords before key login works.
 
@@ -109,9 +109,9 @@ The drop-in name starts with `00` so it is read before cloud-init files such as 
 
 Hardening can close SSH password login and root SSH. The recommended choice is to close both. You can leave either one open. It does not lock account passwords, and it does not stop services on the server.
 
-To open SSH access again, use **Manage a saved server** → **Reopen password and root SSH**, or delete `/etc/ssh/sshd_config.d/00-ssh-setup.conf` and `/etc/ssh/sshd_config.d/01-ssh-setup-accounts.conf` and reload SSH. Keep a working session open while you do that. If key login no longer works, use the provider console and **Repair SSH while already logged into the VPS** → **Repair access**.
+To open SSH access again, use **Manage a saved server** → **Reopen password and root SSH**, or delete `/etc/ssh/sshd_config.d/00-ssh-setup.conf` and `/etc/ssh/sshd_config.d/01-ssh-setup-accounts.conf` and reload SSH. Keep a working session open while you do that. If key login no longer works, use the provider console and **VPS** → **Paste a public key** or **Repair access**.
 
-To set a host up again, use **From this computer → Remove a server and its keys**. That deletes the alias and local key files that are not used by another alias. Then create the connection again and install the new public key on the server.
+To set a host up again, use **My computer → Remove a server and its keys**. That deletes the alias and local key files that are not used by another alias. Then create the connection again and install the new public key on the server.
 
 ## Notes
 

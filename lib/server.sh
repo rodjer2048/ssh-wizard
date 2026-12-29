@@ -96,7 +96,8 @@ user_has_any_authorized_keys() {
 
 read_pubkey() {
   step "Public key"
-  hint "Paste the PUBLIC key from the computer."
+  hint "On your computer, copy the PUBLIC key, then paste that one line here."
+  hint "It usually starts with ssh-ed25519. Do not paste the private key."
   hint "Type 0 to go back."
   ask "Public key" ""
   if is_back "$REPLY"; then
@@ -224,7 +225,8 @@ server_create_user() {
 }
 
 server_install_key() {
-  step "Install a public key"
+  step "Paste a public key"
+  hint "This writes the key into authorized_keys for the chosen user."
   ask "Login user" "${TARGET_USER:-root}"
   TARGET_USER="$REPLY"
   is_back "$TARGET_USER" && { cancelled; return 0; }
@@ -232,6 +234,7 @@ server_install_key() {
   read_pubkey || return 0
   install_authorized_key "$TARGET_USER" "$PUBKEY"
   ok "Public key installed for ${TARGET_USER}."
+  hint "You can now sign in from the computer with the matching private key."
   pause
 }
 
@@ -334,7 +337,7 @@ server_repair() {
     blank
     show_menu_error
     menu_item 1 "Show access status" default
-    menu_item 2 "Install a public key"
+    menu_item 2 "Paste a public key"
     menu_item 3 "Fix key file permissions"
     menu_item 4 "Reopen password and root SSH"
     menu_back
@@ -476,11 +479,11 @@ done
 server_menu() {
   require_server_root
   while :; do
-    page "On the VPS" "Local management and repair. First-time setup can stay on the computer."
+    page "VPS" "Users, keys, and SSH repair on this server."
     show_menu_error
     menu_item 1 "Show access status" default
     menu_item 2 "Create a user"
-    menu_item 3 "Install a public key"
+    menu_item 3 "Paste a public key"
     menu_item 4 "Apply hardening"
     menu_item 5 "Reopen password and root SSH"
     menu_item 6 "Repair access"
