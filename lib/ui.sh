@@ -292,6 +292,66 @@ kv() {
   fi
 }
 
+meter_color() {
+  _mc_pct="$1"
+  case "$_mc_pct" in
+    ''|*[!0-9]*) printf '%s' '1;32'; return 0 ;;
+  esac
+  if [ "$_mc_pct" -ge 90 ]; then
+    printf '%s' '1;31'
+  elif [ "$_mc_pct" -ge 70 ]; then
+    printf '%s' '1;33'
+  else
+    printf '%s' '1;32'
+  fi
+}
+
+print_meter() {
+  _pm_label="$1"
+  _pm_pct="$2"
+  _pm_detail="$3"
+  _pm_width=16
+  _pm_fill=0
+  _pm_bar=""
+  _pm_i=0
+  _pm_on='#'
+  _pm_off='-'
+  _pm_show="$_pm_pct"
+
+  case "$_pm_pct" in
+    ''|*[!0-9]*) _pm_pct=0; _pm_show='-' ;;
+  esac
+  if [ "$_pm_pct" -gt 100 ]; then
+    _pm_fill="$_pm_width"
+  else
+    _pm_fill=$((_pm_pct * _pm_width / 100))
+  fi
+  if use_unicode; then
+    _pm_on='█'
+    _pm_off='░'
+  fi
+  while [ "$_pm_i" -lt "$_pm_width" ]; do
+    if [ "$_pm_i" -lt "$_pm_fill" ]; then
+      _pm_bar="${_pm_bar}${_pm_on}"
+    else
+      _pm_bar="${_pm_bar}${_pm_off}"
+    fi
+    _pm_i=$((_pm_i + 1))
+  done
+  if [ "$_pm_show" != "-" ]; then
+    _pm_show="${_pm_pct}%"
+  fi
+  if use_color; then
+    printf '  %s  %s  %s  %s\n' \
+      "$(paint '2' "$(printf '%-16s' "$_pm_label")")" \
+      "$(paint "$(meter_color "$_pm_pct")" "$_pm_bar")" \
+      "$(paint "$(meter_color "$_pm_pct")" "$(printf '%4s' "$_pm_show")")" \
+      "$_pm_detail"
+  else
+    printf '  %-16s  %s  %4s  %s\n' "$_pm_label" "$_pm_bar" "$_pm_show" "$_pm_detail"
+  fi
+}
+
 menu_item() {
   _mi_num="$1"
   _mi_label="$2"

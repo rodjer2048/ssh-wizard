@@ -873,6 +873,313 @@ EOF
   login_logs_menu "$_msl_alias" "$_msl_logs"
 }
 
+monitor_value() {
+  _mv_raw="$1"
+  _mv_key="$2"
+  printf '%s\n' "$_mv_raw" | awk -F= -v key="$_mv_key" '$1 == key { print substr($0, length(key) + 2); exit }'
+}
+
+monitor_upload() {
+  _mu_alias="$1"
+  _mu_tmp="$(mktemp "${TMPDIR:-/tmp}/ssh-setup-monitor.XXXXXX")"
+  cat > "$_mu_tmp" <<'EOF'
+host="$(hostname 2>/dev/null || uname -n)"
+now="$(date '+%Y-%m-%d %H:%M:%S %Z' 2>/dev/null || date)"
+uptime_text="$(uptime -p 2>/dev/null || uptime)"
+load1=0; load5=0; load15=0
+if [ -r /proc/loadavg ]; then
+  set -- $(cat /proc/loadavg)
+  load1="$1"; load5="$2"; load15="$3"
+fi
+cpus=1
+if command -v nproc >/dev/null 2>&1; then
+  cpus="$(nproc)"
+elif [ -r /proc/cpuinfo ]; then
+  cpus="$(grep -c '^processor' /proc/cpuinfo)"
+fi
+[ -n "$cpus" ] || cpus=1
+mem_total=0; mem_avail=0; swap_total=0; swap_free=0
+if [ -r /proc/meminfo ]; then
+  mem_total="$(awk '/^MemTotal:/ { print $2 }' /proc/meminfo)"
+  mem_avail="$(awk '/^MemAvailable:/ { print $2 }' /proc/meminfo)"
+  swap_total="$(awk '/^SwapTotal:/ { print $2 }' /proc/meminfo)"
+  swap_free="$(awk '/^SwapFree:/ { print $2 }' /proc/meminfo)"
+fi
+disk_total=0; disk_used=0; disk_avail=0
+if command -v df >/dev/null 2>&1; then
+  set -- $(df -Pk / | awk 'NR==2 { print $2, $3, $4 }')
+  disk_total="${1:-0}"; disk_used="${2:-0}"; disk_avail="${3:-0}"
+fi
+procs=0
+if command -v ps >/dev/null 2>&1; then
+  procs="$(ps -e 2>/dev/null | awk 'NR>1 { n++ } END { print n+0 }')"
+fi
+printf 'HOST=%s\n' "$host"
+printf 'TIME=%s\n' "$now"
+printf 'UPTIME=%s\n' "$uptime_text"
+printf 'LOAD1=%s\n' "$load1"
+printf 'LOAD5=%s\n' "$load5"
+printf 'LOAD15=%s\n' "$load15"
+printf 'CPUS=%s\n' "$cpus"
+printf 'MEM_TOTAL=%s\n' "$mem_total"
+printf 'MEM_AVAIL=%s\n' "$mem_avail"
+printf 'SWAP_TOTAL=%s\n' "$swap_total"
+printf 'SWAP_FREE=%s\n' "$swap_free"
+printf 'DISK_TOTAL=%s\n' "$disk_total"
+printf 'DISK_USED=%s\n' "$disk_used"
+printf 'DISK_AVAIL=%s\n' "$disk_avail"
+printf 'PROCS=%s\n' "$procs"
+EOF
+  if ! scp -o BatchMode=yes -o ConnectTimeout=10 "$_mu_tmp" "${_mu_alias}:/tmp/ssh-setup-monitor.sh" >/dev/null 2>&1; then
+    unlock_alias_key "$_mu_alias" || true
+    if ! scp -o BatchMode=yes -o ConnectTimeout=10 "$_mu_tmp" "${_mu_alias}:/tmp/ssh-setup-monitor.sh" >/dev/null 2>&1; then
+      rm -f "$_mu_tmp"
+      return 1
+    fi
+  fi
+  rm -f "$_mu_tmp"
+  return 0
+}
+
+monitor_collect() {
+  client_ssh_output "$1" "bash /tmp/ssh-setup-monitor.sh"
+}
+
+monitor_cleanup() {
+  client_ssh "$1" "rm -f /tmp/ssh-setup-monitor.sh" || true
+}
+
+monitor_render() {
+  _mr_alias="$1"
+  _mr_raw="$2"
+  _mr_host="$(monitor_value "$_mr_raw" HOST)"
+  _mr_time="$(monitor_value "$_mr_raw" TIME)"
+  _mr_uptime="$(monitor_value "$_mr_raw" UPTIME)"
+  _mr_load1="$(monitor_value "$_mr_raw" LOAD1)"
+  _mr_load5="$(monitor_value "$_mr_raw" LOAD5)"
+  _mr_load15="$(monitor_value "$_mr_raw" LOAD15)"
+  _mr_cpus="$(monitor_value "$_mr_raw" CPUS)"
+  _mr_mem_total="$(monitor_value "$_mr_raw" MEM_TOTAL)"
+  _mr_mem_avail="$(monitor_value "$_mr_raw" MEM_AVAIL)"
+  _mr_swap_total="$(monitor_value "$_mr_raw" SWAP_TOTAL)"
+  _mr_swap_free="$(monitor_value "$_mr_raw" SWAP_FREE)"
+  _mr_disk_total="$(monitor_value "$_mr_raw" DISK_TOTAL)"
+  _mr_disk_used="$(monitor_value "$_mr_raw" DISK_USED)"
+  _mr_disk_avail="$(monitor_value "$_mr_raw" DISK_AVAIL)"
+  _mr_procs="$(monitor_value "$_mr_raw" PROCS)"
+  _mr_mem_used=0
+  _mr_swap_used=0
+  _mr_load_pct=0
+  _mr_mem_pct=0
+  _mr_swap_pct=0
+  _mr_disk_pct=0
+
+  ui_init
+  if [ "${MONITOR_LIVE:-0}" = "1" ]; then
+    printf '\033[H\033[J'
+  else
+    blank
+  fi
+  banner
+  blank
+  if use_color; then
+    printf '  %s\n' "$(paint '1' "Server monitor  ${_mr_alias}")"
+  else
+    printf '  %s\n' "Server monitor  ${_mr_alias}"
+  fi
+  hint "$(alias_login "$_mr_alias")"
+  blank
+  hint "Live load, memory, and disk on the server."
+  blank
+  kv "Local time" "$(date '+%Y-%m-%d %H:%M:%S')"
+  kv "Server time" "$(display_or_dash "$_mr_time")"
+  kv "Host" "$(display_or_dash "$_mr_host")"
+  kv "Uptime" "$(display_or_dash "$_mr_uptime")"
+  kv "CPU cores" "$(display_or_dash "$_mr_cpus")"
+  kv "Processes" "$(display_or_dash "$_mr_procs")"
+  blank
+
+  _mr_load_pct="$(awk -v load="${_mr_load1:-0}" -v cpus="${_mr_cpus:-1}" 'BEGIN {
+    if (cpus < 1) cpus = 1
+    pct = int((load / cpus) * 100 + 0.5)
+    if (pct < 0) pct = 0
+    print pct
+  }')"
+  print_meter "Load" "$_mr_load_pct" "${_mr_load1:-0}  ${_mr_load5:-0}  ${_mr_load15:-0}"
+
+  if [ -n "$_mr_mem_total" ] && [ "$_mr_mem_total" -gt 0 ] 2>/dev/null; then
+    _mr_mem_used=$((_mr_mem_total - ${_mr_mem_avail:-0}))
+    [ "$_mr_mem_used" -ge 0 ] || _mr_mem_used=0
+    _mr_mem_pct=$((_mr_mem_used * 100 / _mr_mem_total))
+    print_meter "Memory" "$_mr_mem_pct" "$((_mr_mem_used / 1024)) / $((_mr_mem_total / 1024)) MB"
+  else
+    print_meter "Memory" "-" "not available"
+  fi
+
+  if [ -n "$_mr_swap_total" ] && [ "$_mr_swap_total" -gt 0 ] 2>/dev/null; then
+    _mr_swap_used=$((_mr_swap_total - ${_mr_swap_free:-0}))
+    [ "$_mr_swap_used" -ge 0 ] || _mr_swap_used=0
+    _mr_swap_pct=$((_mr_swap_used * 100 / _mr_swap_total))
+    print_meter "Swap" "$_mr_swap_pct" "$((_mr_swap_used / 1024)) / $((_mr_swap_total / 1024)) MB"
+  else
+    kv "Swap" "none"
+  fi
+
+  if [ -n "$_mr_disk_total" ] && [ "$_mr_disk_total" -gt 0 ] 2>/dev/null; then
+    _mr_disk_pct=$((_mr_disk_used * 100 / _mr_disk_total))
+    print_meter "Disk /" "$_mr_disk_pct" "$((_mr_disk_used / 1024)) / $((_mr_disk_total / 1024)) MB, $((_mr_disk_avail / 1024)) MB free"
+  else
+    print_meter "Disk /" "-" "not available"
+  fi
+
+  blank
+  hint "Green is comfortable. Yellow is getting busy. Red is high."
+  hint "Refreshing every 5 seconds. Press any key to go back."
+}
+
+monitor_live_start() {
+  MONITOR_LIVE=0
+  if ui_can_clear && [ -t 0 ]; then
+    MONITOR_LIVE=1
+    printf '\033[?1049h\033[?25l\033[H'
+  fi
+}
+
+monitor_live_stop() {
+  if [ "${MONITOR_LIVE:-0}" = "1" ]; then
+    printf '\033[?25h\033[?1049l'
+    MONITOR_LIVE=0
+  fi
+  UI_READY_CLEAR=1
+}
+
+manage_monitor() {
+  _mm_alias="$1"
+  _mm_raw=""
+  _mm_key=""
+
+  if ! monitor_upload "$_mm_alias"; then
+    bad "Could not upload the monitor check."
+    pause
+    return 0
+  fi
+
+  monitor_live_start
+  trap 'monitor_live_stop; monitor_cleanup "'"$_mm_alias"'"; trap - INT; exit 130' INT
+  while :; do
+    _mm_raw="$(monitor_collect "$_mm_alias" || true)"
+    if [ -z "$_mm_raw" ]; then
+      trap - INT
+      monitor_live_stop
+      monitor_cleanup "$_mm_alias"
+      bad "Could not read server monitor data."
+      pause
+      return 0
+    fi
+    monitor_render "$_mm_alias" "$_mm_raw"
+    if [ "${MONITOR_LIVE:-0}" != "1" ]; then
+      trap - INT
+      monitor_cleanup "$_mm_alias"
+      pause
+      return 0
+    fi
+    _mm_key=""
+    if IFS= read -r -n 1 -t 5 _mm_key; then
+      break
+    fi
+  done
+
+  trap - INT
+  monitor_live_stop
+  monitor_cleanup "$_mm_alias"
+}
+
+manage_test_password() {
+  _mtp_alias="$1"
+  _mtp_status=0
+  client_test_password_rejected "$_mtp_alias" || _mtp_status=$?
+  if [ "$_mtp_status" -eq 0 ]; then
+    ok "Password login is rejected."
+  elif [ "$_mtp_status" -eq 1 ]; then
+    bad "Password login still looks possible."
+  else
+    warn "Password check could not finish."
+  fi
+}
+
+manage_users_menu() {
+  _mum_alias="$1"
+  while :; do
+    page "Users and keys  ${_mum_alias}" "$(alias_login "$_mum_alias")"
+    show_menu_error
+    menu_item 1 "Create a user" default
+    menu_item 2 "Manage accounts"
+    menu_item 3 "Install this computer's public key for a user"
+    menu_item 4 "Switch this alias to another login user"
+    menu_item 5 "Remove this computer's key from root"
+    menu_back
+    menu_help
+    ask "Select" "1"
+    case "$REPLY" in
+      1) manage_create_user "$_mum_alias" ;;
+      2) manage_accounts_menu "$_mum_alias" ;;
+      3)
+        ask "Login user" "$(config_value "$_mum_alias" User)"
+        if is_back "$REPLY"; then
+          cancelled
+        else
+          manage_install_key_for_user "$_mum_alias" "$REPLY" || true
+          pause
+        fi
+        ;;
+      4) manage_switch_user "$_mum_alias" ""; pause ;;
+      5) offer_remove_root_key "$_mum_alias" || true; pause ;;
+      0) UI_READY_CLEAR=1; return 0 ;;
+      *) unknown ;;
+    esac
+  done
+}
+
+manage_ssh_menu() {
+  _msm2_alias="$1"
+  while :; do
+    page "SSH access  ${_msm2_alias}" "$(alias_login "$_msm2_alias")"
+    show_menu_error
+    menu_item 1 "Apply hardening" default
+    menu_item 2 "Reopen password and root SSH"
+    menu_back
+    menu_help
+    ask "Select" "1"
+    case "$REPLY" in
+      1) manage_apply_hardening "$_msm2_alias" ;;
+      2) manage_undo_hardening "$_msm2_alias"; pause ;;
+      0) UI_READY_CLEAR=1; return 0 ;;
+      *) unknown ;;
+    esac
+  done
+}
+
+manage_test_menu() {
+  _mtm_alias="$1"
+  while :; do
+    page "Test / Audit  ${_mtm_alias}" "$(alias_login "$_mtm_alias")"
+    show_menu_error
+    menu_item 1 "Test key login" default
+    menu_item 2 "Test that password login is rejected"
+    menu_item 3 "Audit SSH access"
+    menu_back
+    menu_help
+    ask "Select" "1"
+    case "$REPLY" in
+      1) client_test_key "$_mtm_alias" || true; pause ;;
+      2) manage_test_password "$_mtm_alias"; pause ;;
+      3) audit_alias "$_mtm_alias" || true; pause ;;
+      0) UI_READY_CLEAR=1; return 0 ;;
+      *) unknown ;;
+    esac
+  done
+}
+
 manage_server_menu() {
   _msm_alias="$1"
   REMOTE_SUDO_PASS=""
@@ -890,52 +1197,26 @@ manage_server_menu() {
     page "Manage server  ${_msm_alias}" "$(alias_login "$_msm_alias")"
     show_menu_error
     menu_item 1 "Show access status" default
-    menu_item 2 "Create a user"
-    menu_item 3 "Manage accounts"
-    menu_item 4 "Install this computer's public key for a user"
-    menu_item 5 "Switch this alias to another login user"
-    menu_item 6 "Test key login"
-    menu_item 7 "Test that password login is rejected"
-    menu_item 8 "Apply hardening"
-    menu_item 9 "Reopen password and root SSH"
-    menu_item 10 "Audit SSH access"
-    menu_item 11 "Remove this computer's key from root"
-    menu_item 12 "Show login logs"
+    menu_item 2 "Edit this saved server"
+    menu_item 3 "Users and keys"
+    menu_item 4 "SSH access"
+    menu_item 5 "Test / Audit"
+    menu_item 6 "Show login logs"
+    menu_item 7 "Server monitor"
     menu_back
     menu_help
     ask "Select" "1"
     case "$REPLY" in
       1) manage_status "$_msm_alias" ;;
-      2) manage_create_user "$_msm_alias" ;;
-      3) manage_accounts_menu "$_msm_alias" ;;
-      4)
-        ask "Login user" "$(config_value "$_msm_alias" User)"
-        if is_back "$REPLY"; then
-          cancelled
-        else
-          manage_install_key_for_user "$_msm_alias" "$REPLY" || true
-          pause
-        fi
+      2)
+        step "Edit this saved server"
+        edit_saved_alias "$_msm_alias"
         ;;
-      5) manage_switch_user "$_msm_alias" ""; pause ;;
-      6) client_test_key "$_msm_alias" || true; pause ;;
-      7)
-        _pw_status=0
-        client_test_password_rejected "$_msm_alias" || _pw_status=$?
-        if [ "$_pw_status" -eq 0 ]; then
-          ok "Password login is rejected."
-        elif [ "$_pw_status" -eq 1 ]; then
-          bad "Password login still looks possible."
-        else
-          warn "Password check could not finish."
-        fi
-        pause
-        ;;
-      8) manage_apply_hardening "$_msm_alias" ;;
-      9) manage_undo_hardening "$_msm_alias"; pause ;;
-      10) audit_alias "$_msm_alias" || true; pause ;;
-      11) offer_remove_root_key "$_msm_alias" || true; pause ;;
-      12) manage_show_login_logs "$_msm_alias" ;;
+      3) manage_users_menu "$_msm_alias" ;;
+      4) manage_ssh_menu "$_msm_alias" ;;
+      5) manage_test_menu "$_msm_alias" ;;
+      6) manage_show_login_logs "$_msm_alias" ;;
+      7) manage_monitor "$_msm_alias" ;;
       0) REMOTE_SUDO_PASS=""; UI_READY_CLEAR=1; return 0 ;;
       *) unknown ;;
     esac

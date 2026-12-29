@@ -62,11 +62,11 @@ First-time setup always starts on this computer.
 
 If the saved login is still `root`, setup stops before closing passwords or root SSH. Create a user with sudo first.
 
-Later changes use **Manage servers** → **Manage a saved server**. You do not need to create the connection again.
+Later changes use **Manage servers** → **Manage a saved server**. You do not need to create the connection again. Inside that menu you can edit the saved HostName, User, Port, key, and description. **Users and keys**, **SSH access**, and **Test / Audit** group the account, hardening, and check actions. **Server monitor** shows live load, memory, disk, uptime, and time. It refreshes the same screen every 5 seconds until you press a key.
 
 **Manage accounts** first asks you to pick an account. The next screen shows that account and only the actions that fit it: change the password, grant or remove sudo, lock or unlock the password, open or close SSH login, open or close SSH password login, and delete this account. `root` cannot be deleted. The saved login cannot be deleted or closed for SSH until the alias is switched to another user. Opening root SSH login uses keys only. Allowing SSH password login is weaker than key login and is never the recommended default.
 
-**Audit SSH access** is also a separate menu item. It can check one saved server, several servers, or all saved servers at once.
+**Audit SSH access** is also a separate item in **Manage servers**. It can check one saved server, several servers, or all saved servers at once. Inside one server, the same audit is under **Test / Audit**.
 
 **Show login logs** opens a menu: successful sign-ins, rejected attempts, all of those logs, and who is signed in on the server right now. Successful logins are green. Rejected attempts are red. Check the current sessions for an unknown user or address.
 

@@ -205,24 +205,27 @@ client_show_hosts() {
   pause
 }
 
-client_edit_host() {
-  step "Edit a saved server"
-  pick_alias "Server number" || return 0
-  _alias="$PICKED_ALIAS"
+edit_saved_alias() {
+  _alias="$1"
+  _old_host="$(config_value "$_alias" HostName)"
+  _old_user="$(config_value "$_alias" User)"
+  _old_port="$(alias_port "$_alias")"
+  _old_identity="$(config_value "$_alias" IdentityFile)"
+  _changed_login=0
 
   show_alias_block "$_alias"
   blank
   hint "Press Enter to keep the current value. Type 0 to go back."
-  ask "HostName" "$(config_value "$_alias" HostName)"
+  ask "HostName" "$_old_host"
   _host="$REPLY"
   is_back "$_host" && { cancelled; return 0; }
-  ask "User" "$(config_value "$_alias" User)"
+  ask "User" "$_old_user"
   _user="$REPLY"
   is_back "$_user" && { cancelled; return 0; }
-  ask "Port" "$(config_value "$_alias" Port)"
+  ask "Port" "$_old_port"
   _port="$REPLY"
   is_back "$_port" && { cancelled; return 0; }
-  ask "IdentityFile" "$(config_value "$_alias" IdentityFile)"
+  ask "IdentityFile" "$_old_identity"
   _identity="$REPLY"
   is_back "$_identity" && { cancelled; return 0; }
   _desc="$(alias_description "$_alias")"
@@ -231,14 +234,29 @@ client_edit_host() {
   _desc="$REPLY"
   is_back "$_desc" && { cancelled; return 0; }
   [ -n "$_desc" ] || _desc="$_alias"
+  [ -n "$_host" ] || _host="$_old_host"
+  [ -n "$_user" ] || _user="$_old_user"
+  [ -n "$_port" ] || _port="$_old_port"
+  [ -n "$_identity" ] || _identity="$_old_identity"
 
   write_alias_block "$_alias" "$_host" "$_user" "$_port" "$_identity" "$_desc"
   ok "Updated Host ${_alias}."
 
-  if ask_yn "Test key login now?" "y"; then
-    client_test_key "$_alias" || true
+  if [ "$_host" != "$_old_host" ] || [ "$_user" != "$_old_user" ] || [ "$_port" != "$_old_port" ] || [ "$_identity" != "$_old_identity" ]; then
+    _changed_login=1
+  fi
+  if [ "$_changed_login" -eq 1 ]; then
+    if ask_yn "Login details changed. Test key login now?" "y"; then
+      client_test_key "$_alias" || true
+    fi
   fi
   pause
+}
+
+client_edit_host() {
+  step "Edit a saved server"
+  pick_alias "Server number" || return 0
+  edit_saved_alias "$PICKED_ALIAS"
 }
 
 client_remove_host() {
