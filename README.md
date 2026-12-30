@@ -142,6 +142,7 @@ To set a host up again, use **Manage servers** → **Remove a server and its key
 - Adding a user to the `docker` group is optional. That group is almost the same as root access.
 - **vim** installs vim and writes a small visual `.vimrc` only when that file does not already exist. An existing `.vimrc` is left unchanged.
 - **pip** installs `python3-pip` and `python3-venv`. On current Ubuntu/Debian, project packages should go into a virtualenv.
+- **gh** installs GitHub CLI from the official GitHub apt repository. The Ubuntu/Debian `gh` package is too old for current GitHub APIs. After install, sign in on the server with `gh auth login`.
 - **zsh with vi-mode** installs zsh for the saved login, writes a small `.zshrc` only when that file does not already exist, and can make zsh the login shell. An existing `.zshrc` is left unchanged.
 - **kitty-terminfo** installs the `xterm-kitty` terminal description. It does not install the kitty desktop terminal.
 - **Node.js** installs Node.js 24 LTS and npm from the NodeSource repository.

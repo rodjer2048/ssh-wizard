@@ -547,7 +547,7 @@ packages_basic_status() {
   _pbs_user="$(config_value "$_pbs_alias" User)"
   if ! packages_capture "$_pbs_alias" <<EOF
 user=$(shell_quote "$_pbs_user")
-for pkg in git vim python3-pip htop tmux curl ca-certificates zsh; do
+for pkg in git gh vim python3-pip htop tmux curl ca-certificates zsh; do
   if dpkg -s "\$pkg" >/dev/null 2>&1; then
     printf 'PKG %s installed\n' "\$pkg"
   else
@@ -607,12 +607,13 @@ packages_install_basic_list() {
 packages_install_basic_all() {
   _piba_alias="$1"
   step "Install all basic packages"
-  hint "git, vim, pip, htop, tmux, curl, ca-certificates, zsh with vi-mode"
+  hint "git, gh, vim, pip, htop, tmux, curl, ca-certificates, zsh with vi-mode"
   if ! ask_yn "Install all basic packages on ${_piba_alias}?" "y"; then
     cancelled
     return 0
   fi
   packages_install_basic_list "$_piba_alias" git vim python3-pip python3-venv htop tmux curl ca-certificates
+  packages_ensure_gh "$_piba_alias" || true
   packages_setup_vim "$_piba_alias" || true
   packages_setup_zsh "$_piba_alias" || true
 }
@@ -626,27 +627,29 @@ packages_basic_menu() {
     show_menu_error
     _pbm_status="$(packages_basic_status "$_pbm_alias" || true)"
     menu_item 1 "git  ($(packages_basic_state "$_pbm_status" git))"
-    menu_item 2 "vim  ($(packages_vim_state "$_pbm_status"))"
-    menu_item 3 "pip  ($(packages_basic_state "$_pbm_status" python3-pip))"
-    menu_item 4 "htop  ($(packages_basic_state "$_pbm_status" htop))"
-    menu_item 5 "tmux  ($(packages_basic_state "$_pbm_status" tmux))"
-    menu_item 6 "curl  ($(packages_basic_state "$_pbm_status" curl))"
-    menu_item 7 "ca-certificates  ($(packages_basic_state "$_pbm_status" ca-certificates))"
-    menu_item 8 "zsh with vi-mode  ($(packages_zsh_state "$_pbm_status"))"
-    menu_item 9 "Install all basic packages" default
+    menu_item 2 "gh  ($(packages_basic_state "$_pbm_status" gh))"
+    menu_item 3 "vim  ($(packages_vim_state "$_pbm_status"))"
+    menu_item 4 "pip  ($(packages_basic_state "$_pbm_status" python3-pip))"
+    menu_item 5 "htop  ($(packages_basic_state "$_pbm_status" htop))"
+    menu_item 6 "tmux  ($(packages_basic_state "$_pbm_status" tmux))"
+    menu_item 7 "curl  ($(packages_basic_state "$_pbm_status" curl))"
+    menu_item 8 "ca-certificates  ($(packages_basic_state "$_pbm_status" ca-certificates))"
+    menu_item 9 "zsh with vi-mode  ($(packages_zsh_state "$_pbm_status"))"
+    menu_item 10 "Install all basic packages" default
     menu_back
     menu_help
-    ask "Select" "9"
+    ask "Select" "10"
     case "$REPLY" in
       1) packages_install_named "$_pbm_alias" git git || true; pause ;;
-      2) packages_install_vim "$_pbm_alias" || true; pause ;;
-      3) packages_install_pip "$_pbm_alias" || true; pause ;;
-      4) packages_install_named "$_pbm_alias" htop htop || true; pause ;;
-      5) packages_install_named "$_pbm_alias" tmux tmux || true; pause ;;
-      6) packages_install_named "$_pbm_alias" curl curl || true; pause ;;
-      7) packages_install_named "$_pbm_alias" ca-certificates ca-certificates || true; pause ;;
-      8) packages_install_zsh "$_pbm_alias" || true; pause ;;
-      9) packages_install_basic_all "$_pbm_alias" || true; pause ;;
+      2) packages_install_gh "$_pbm_alias" || true; pause ;;
+      3) packages_install_vim "$_pbm_alias" || true; pause ;;
+      4) packages_install_pip "$_pbm_alias" || true; pause ;;
+      5) packages_install_named "$_pbm_alias" htop htop || true; pause ;;
+      6) packages_install_named "$_pbm_alias" tmux tmux || true; pause ;;
+      7) packages_install_named "$_pbm_alias" curl curl || true; pause ;;
+      8) packages_install_named "$_pbm_alias" ca-certificates ca-certificates || true; pause ;;
+      9) packages_install_zsh "$_pbm_alias" || true; pause ;;
+      10) packages_install_basic_all "$_pbm_alias" || true; pause ;;
       0) UI_READY_CLEAR=1; return 0 ;;
       *) unknown ;;
     esac
@@ -786,6 +789,47 @@ packages_install_pip() {
     return 1
   fi
   packages_install_named "$_pip_alias" python3-venv python3-venv || true
+}
+
+packages_ensure_gh() {
+  _peg_alias="$1"
+
+  if packages_pkg_installed "$_peg_alias" gh; then
+    ok "gh is already installed."
+    return 0
+  fi
+
+  info "Installing gh from the official GitHub CLI repository..."
+  hint "The Ubuntu/Debian gh package is too old for current GitHub APIs."
+  if ! remote_root_stdin "$_peg_alias" <<'EOF'
+export DEBIAN_FRONTEND=noninteractive
+export NEEDRESTART_MODE=a
+arch="$(dpkg --print-architecture)"
+apt-get update
+apt-get -y install ca-certificates curl
+mkdir -p -m 755 /etc/apt/keyrings
+curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /etc/apt/keyrings/githubcli-archive-keyring.gpg
+chmod go+r /etc/apt/keyrings/githubcli-archive-keyring.gpg
+mkdir -p -m 755 /etc/apt/sources.list.d
+printf 'deb [arch=%s signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main\n' "$arch" > /etc/apt/sources.list.d/github-cli.list
+apt-get update
+apt-get -y install gh
+gh --version
+EOF
+  then
+    bad "Could not install gh."
+    return 1
+  fi
+  ok "Installed gh."
+  return 0
+}
+
+packages_install_gh() {
+  _pigh_alias="$1"
+
+  step "Install gh"
+  hint "gh is the GitHub CLI. After install, sign in on the server with: gh auth login"
+  packages_ensure_gh "$_pigh_alias"
 }
 
 packages_zsh_state() {
