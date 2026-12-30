@@ -126,7 +126,8 @@ client_setup_pubkey_first() {
 }
 
 client_setup_existing_key() {
-  step "Existing working key"
+  step "Key already on this computer"
+  hint "Save a new connection. This computer already has the private key."
   hint "Type 0 to go back."
   ask_alias_name || return 0
   _alias="$ALIAS_NAME"
@@ -146,7 +147,7 @@ client_setup_existing_key() {
 
   while :; do
     blank
-    hint "Choose the private key that already works for this server."
+    hint "Choose the private key this computer will use for the new server."
     pick_private_key || return 0
     _identity="$PICKED_KEY"
     _pub="$(pubkey_from_private "$_identity" || true)"
@@ -168,16 +169,138 @@ client_setup_existing_key() {
   done
 }
 
+show_picked_public_key() {
+  _spk_source="$1"
+  _spk_key="$2"
+  _spk_pub=""
+
+  if [ -n "$_spk_key" ] && [ -f "$_spk_key" ]; then
+    _spk_pub="$(pubkey_from_private "$_spk_key" || true)"
+  elif [ -n "$_spk_source" ]; then
+    _spk_pub="$(alias_pubkey "$_spk_source" || true)"
+  elif [ -n "$_spk_key" ] && [ -f "${_spk_key}.pub" ]; then
+    _spk_pub="$(cat "${_spk_key}.pub")"
+  fi
+
+  [ -n "$_spk_pub" ] || { bad "Cannot read the public key."; return 1; }
+
+  blank
+  [ -n "$_spk_source" ] && kv "Server" "$_spk_source"
+  [ -n "$_spk_key" ] && kv "Key" "$(display_home_path "$_spk_key")"
+  show_public_key "$_spk_pub"
+  hint "Paste this public key. The private key stays on this computer."
+  pause
+  return 0
+}
+
+client_show_existing_pubkey() {
+  need_cmd ssh-keygen
+
+  while :; do
+    step "Show a public key"
+    hint "Pick a saved server, a leftover local key, or type a path."
+    hint "This copies the public key. It does not create a new connection."
+    hint "Type 0 to go back."
+    blank
+
+    _csep_count=0
+    _csep_aliases="$(list_aliases)"
+    if [ -n "$_csep_aliases" ]; then
+      section "Saved servers"
+      _csep_width="$(alias_name_width)"
+      _csep_login_width="$(alias_login_width)"
+      print_alias_header "$_csep_width" "$_csep_login_width"
+      for _csep_alias in $_csep_aliases; do
+        _csep_count=$((_csep_count + 1))
+        eval "_csep_kind_${_csep_count}=alias"
+        eval "_csep_item_${_csep_count}=\$_csep_alias"
+        print_alias_row "$_csep_count" "$_csep_alias" "$_csep_width" "$_csep_login_width"
+      done
+    fi
+
+    _csep_leftover=0
+    for _csep_key in $(list_private_keys); do
+      if identity_used_by_other_alias "" "$_csep_key"; then
+        continue
+      fi
+      if [ "$_csep_leftover" -eq 0 ]; then
+        blank
+        section "Keys not saved as a server"
+      fi
+      _csep_leftover=1
+      _csep_count=$((_csep_count + 1))
+      eval "_csep_kind_${_csep_count}=key"
+      eval "_csep_item_${_csep_count}=\$_csep_key"
+      menu_item "$_csep_count" "$(display_home_path "$_csep_key")"
+    done
+
+    blank
+    menu_item "m" "Type a path"
+    menu_back
+    if [ "$_csep_count" -eq 0 ]; then
+      warn "No saved servers or leftover keys found."
+      hint "You can still type a private key path."
+    fi
+    ask "Select" "1"
+    if is_back "$REPLY"; then
+      cancelled
+      return 0
+    fi
+
+    _csep_picked_key=""
+    _csep_picked_alias=""
+    if [ "$REPLY" = "m" ] || [ "$REPLY" = "M" ]; then
+      ask "Private key path" ""
+      is_back "$REPLY" && { cancelled; return 0; }
+      _csep_picked_key="$(expand_identity_path "$REPLY")"
+      if [ ! -f "$_csep_picked_key" ] && [ ! -f "${_csep_picked_key}.pub" ]; then
+        warn "Key file not found."
+        continue
+      fi
+    else
+      case "$REPLY" in
+        ''|*[!0-9]*)
+          if alias_exists "$REPLY"; then
+            _csep_picked_alias="$REPLY"
+          else
+            warn "Unknown choice."
+            continue
+          fi
+          ;;
+        *)
+          if [ "$REPLY" -ge 1 ] && [ "$REPLY" -le "$_csep_count" ]; then
+            eval "_csep_kind=\$_csep_kind_${REPLY}"
+            eval "_csep_item=\$_csep_item_${REPLY}"
+            if [ "$_csep_kind" = "alias" ]; then
+              _csep_picked_alias="$_csep_item"
+            else
+              _csep_picked_key="$_csep_item"
+            fi
+          else
+            warn "Unknown choice."
+            continue
+          fi
+          ;;
+      esac
+    fi
+
+    if [ -n "$_csep_picked_alias" ]; then
+      _csep_picked_key="$(identity_file_for_alias "$_csep_picked_alias")"
+    fi
+    show_picked_public_key "$_csep_picked_alias" "$_csep_picked_key" || true
+  done
+}
+
 client_setup_new_host() {
   need_cmd ssh-keygen
   need_cmd ssh
 
   step "Set up a new server connection"
-  hint "How can you sign in to this server now?"
+  hint "How can you sign in to this new server?"
   blank
   menu_item 1 "I have a login and password" default
-  menu_item 2 "I need a public SSH key first"
-  menu_item 3 "I already have a working SSH key for this server"
+  menu_item 2 "Create a public key and paste it in the VPS panel"
+  menu_item 3 "Sign in with a key already on this computer"
   menu_back
   ask "Select" "1"
   case "$REPLY" in
@@ -187,6 +310,27 @@ client_setup_new_host() {
     0) cancelled ;;
     *) warn "Unknown option." ;;
   esac
+}
+
+client_setup_from_computer() {
+  while :; do
+    page "From my computer" "Create a connection, or copy a public key you already have."
+    show_menu_error
+    menu_item 1 "Set up a new server connection" default
+    hint "    Password, a new public key, or a key already on this computer."
+    blank
+    menu_item 2 "Show a public key I already created"
+    hint "    Pick a saved server or leftover key and copy the public key."
+    menu_back
+    menu_help
+    ask "Select" "1"
+    case "$REPLY" in
+      1) client_setup_new_host ;;
+      2) client_show_existing_pubkey ;;
+      0) UI_READY_CLEAR=1; return 0 ;;
+      *) unknown ;;
+    esac
+  done
 }
 
 client_show_hosts() {

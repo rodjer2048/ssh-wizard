@@ -47,18 +47,19 @@ Press Enter to keep the default choice on each question. Type `0` to go back. Th
 First-time setup always starts on this computer.
 
 1. Choose **Setup** → **From my computer**. Use **On VPS** only when this program is running on the server itself, usually in the provider console. On the VPS you can also paste a public key from your computer into `authorized_keys`.
-2. Choose how you can sign in now:
+2. Choose **Set up a new server connection**, or **Show a public key I already created** if you only need to copy an existing public key into a VPS panel.
+3. For a new connection, choose how you can sign in now:
    - **I have a login and password** — create a key and copy it with the current server password.
-   - **I need a public SSH key first** — create a key, paste the public key in the VPS panel, then enter IP, port, and login.
-   - **I already have a working SSH key for this server** — pick that key and save the alias.
-3. Wait until the program reports **Key login works**.
-4. Choose **Configure this server now**.
-5. The program asks **Create a separate user?** If yes, it creates a normal login, asks whether to grant sudo, installs this computer's public key, switches the alias if sudo works, and tests the new login. Sudo can also be granted or removed later in **Manage accounts**.
-6. It then asks **Remove this computer's key from root?** The recommended choice is to remove it. The provider console is the emergency path.
-7. It then asks two separate questions. The recommended answer on both is yes, and you can leave either one open.
+   - **Create a public key and paste it in the VPS panel** — create a key, paste the public key in the VPS panel, then enter IP, port, and login.
+   - **Sign in with a key already on this computer** — pick that key and save a new alias. Use **Show a public key I already created** when the server already exists in the saved list, or when a leftover key from an unfinished setup is still on this computer.
+4. Wait until the program reports **Key login works**.
+5. Choose **Configure this server now**.
+6. The program asks **Create a separate user?** If yes, it creates a normal login, asks whether to grant sudo, installs this computer's public key, switches the alias if sudo works, and tests the new login. Sudo can also be granted or removed later in **Manage accounts**.
+7. It then asks **Remove this computer's key from root?** The recommended choice is to remove it. The provider console is the emergency path.
+8. It then asks two separate questions. The recommended answer on both is yes, and you can leave either one open.
    - **Close password SSH for every user, keys only?** Password SSH is closed for every user, including `ubuntu` or `debian`. Those accounts stay on the server. Their passwords still work on the provider Recovery Console.
    - **Close root SSH login?** Closing it is safer. Some provider Web Consoles, including DigitalOcean, sign in as root over SSH. If you keep root SSH, root can still sign in with a key and that Web Console can keep working. The Recovery Console does not need root SSH.
-8. The last setup step is an audit. Safe results are green: the saved sudo user can sign in with a key, and password SSH is closed. Root SSH can be closed, or left open for keys only if you chose that.
+9. The last setup step is an audit. Safe results are green: the saved sudo user can sign in with a key, and password SSH is closed. Root SSH can be closed, or left open for keys only if you chose that.
 
 If the saved login is still `root`, setup stops before closing passwords or root SSH. Create a user with sudo first.
 
@@ -101,7 +102,7 @@ Client:
 
 The description is shown in **Connect**, **Show saved servers**, and the other server lists. If it was left as the alias name, the list shows `-`.
 
-An already working key can stay in its current file. The alias then points at that `IdentityFile`.
+An existing local key can stay in its current file. The alias then points at that `IdentityFile`. Use **Setup** → **From my computer** → **Show a public key I already created** to copy that public key again.
 
 Server:
 

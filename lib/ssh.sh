@@ -594,6 +594,7 @@ ask_alias_name() {
   valid_alias "$ALIAS_NAME" || { warn "Use letters, digits, dot, _ or -."; return 1; }
   if alias_exists "$ALIAS_NAME"; then
     warn "This name is already saved."
+    hint "To copy that server's public key, go back and choose Show a public key I already created."
     ask_yn "Replace the existing saved connection?" "n" || return 1
   fi
   ask "Description" "$ALIAS_NAME"
@@ -614,12 +615,40 @@ list_private_keys() {
   done
 }
 
+key_choice_label() {
+  _kcl_key="$1"
+  _kcl_path="$(display_home_path "$_kcl_key")"
+  _kcl_aliases=""
+  _kcl_first=""
+  for _kcl_alias in $(aliases_using_identity "$_kcl_key"); do
+    if [ -z "$_kcl_first" ]; then
+      _kcl_first="$_kcl_alias"
+    fi
+    if [ -n "$_kcl_aliases" ]; then
+      _kcl_aliases="${_kcl_aliases}, ${_kcl_alias}"
+    else
+      _kcl_aliases="$_kcl_alias"
+    fi
+  done
+  if [ -z "$_kcl_aliases" ]; then
+    printf '%s  (not saved as a server)' "$_kcl_path"
+    return 0
+  fi
+  _kcl_login="$(alias_login "$_kcl_first")"
+  _kcl_desc="$(alias_description_label "$_kcl_first")"
+  if [ "$_kcl_desc" = "-" ]; then
+    printf '%s  (%s  %s)' "$_kcl_path" "$_kcl_aliases" "$_kcl_login"
+  else
+    printf '%s  (%s  %s  %s)' "$_kcl_path" "$_kcl_aliases" "$_kcl_login" "$_kcl_desc"
+  fi
+}
+
 pick_private_key() {
   _ppk_count=0
   for _ppk_file in $(list_private_keys); do
     _ppk_count=$((_ppk_count + 1))
     eval "_ppk_item_${_ppk_count}=\$_ppk_file"
-    menu_item "$_ppk_count" "$_ppk_file"
+    menu_item "$_ppk_count" "$(key_choice_label "$_ppk_file")"
   done
   menu_item "m" "Type a path"
   menu_back

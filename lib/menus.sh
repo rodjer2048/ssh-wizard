@@ -79,7 +79,7 @@ setup_entry() {
     page "Setup" "Where are you running this program?"
     show_menu_error
     menu_item 1 "From my computer" default
-    hint "    Start here. Set up keys and a new server connection."
+    hint "    Start here. Set up keys, save a connection, or copy a public key."
     blank
     menu_item 2 "On VPS"
     hint "    You are already on the server, usually in the provider console."
@@ -87,7 +87,7 @@ setup_entry() {
     menu_help
     ask "Select" "1"
     case "$REPLY" in
-      1) client_setup_new_host ;;
+      1) client_setup_from_computer ;;
       2) server_menu ;;
       0) UI_READY_CLEAR=1; return 0 ;;
       *) unknown ;;

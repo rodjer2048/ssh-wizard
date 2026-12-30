@@ -184,6 +184,21 @@ identity_used_by_other_alias() {
   return 1
 }
 
+aliases_using_identity() {
+  _aui_identity="$(expand_identity_path "$1")"
+  for _aui_alias in $(list_aliases); do
+    _aui_other="$(expand_identity_path "$(config_value "$_aui_alias" IdentityFile)")"
+    [ "$_aui_other" = "$_aui_identity" ] && printf '%s\n' "$_aui_alias"
+  done
+}
+
+identity_file_for_alias() {
+  _ifa_alias="$1"
+  _ifa_key="$(expand_identity_path "$(config_value "$_ifa_alias" IdentityFile)")"
+  [ -n "$_ifa_key" ] || _ifa_key="${SSH_DIR}/${_ifa_alias}_key"
+  printf '%s' "$_ifa_key"
+}
+
 
 alias_port() {
   _aprt="$(config_value "$1" Port)"
