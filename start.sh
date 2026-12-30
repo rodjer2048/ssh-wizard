@@ -45,6 +45,7 @@ ssh_setup_load setup.sh
 ssh_setup_load manage.sh
 ssh_setup_load audit.sh
 ssh_setup_load accounts.sh
+ssh_setup_load packages.sh
 ssh_setup_load server.sh
 ssh_setup_load menus.sh
 

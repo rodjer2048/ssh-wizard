@@ -1203,6 +1203,7 @@ manage_server_menu() {
     menu_item 5 "Test / Audit"
     menu_item 6 "Show login logs"
     menu_item 7 "Server monitor"
+    menu_item 8 "Updates and packages"
     menu_back
     menu_help
     ask "Select" "1"
@@ -1217,6 +1218,7 @@ manage_server_menu() {
       5) manage_test_menu "$_msm_alias" ;;
       6) manage_show_login_logs "$_msm_alias" ;;
       7) manage_monitor "$_msm_alias" ;;
+      8) manage_packages_menu "$_msm_alias" ;;
       0) REMOTE_SUDO_PASS=""; UI_READY_CLEAR=1; return 0 ;;
       *) unknown ;;
     esac

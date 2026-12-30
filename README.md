@@ -16,7 +16,7 @@ The first screen is:
 
 1. **Connect** — pick a saved server by number and sign in
 2. **Setup** — keys, aliases, and first-time server hardening
-3. **Manage servers** — saved servers, accounts, hardening, logs, and audit
+3. **Manage servers** — saved servers, accounts, hardening, logs, updates, and audit
 
 Quick connect, including a later shell alias or app launcher:
 
@@ -62,7 +62,7 @@ First-time setup always starts on this computer.
 
 If the saved login is still `root`, setup stops before closing passwords or root SSH. Create a user with sudo first.
 
-Later changes use **Manage servers** → **Manage a saved server**. You do not need to create the connection again. Inside that menu you can edit the saved HostName, User, Port, key, and description. **Users and keys**, **SSH access**, and **Test / Audit** group the account, hardening, and check actions. **Server monitor** shows live load, memory, disk, uptime, and time. It refreshes the same screen every 5 seconds until you press a key.
+Later changes use **Manage servers** → **Manage a saved server**. You do not need to create the connection again. Inside that menu you can edit the saved HostName, User, Port, key, and description. **Users and keys**, **SSH access**, and **Test / Audit** group the account, hardening, and check actions. **Server monitor** shows live load, memory, disk, uptime, and time. It refreshes the same screen every 5 seconds until you press a key. **Updates and packages** is for Ubuntu and Debian: pending updates, security auto-updates, basic packages, Docker, Compose, and UFW.
 
 **Manage accounts** first asks you to pick an account. The next screen shows that account and only the actions that fit it: change the password, grant or remove sudo, lock or unlock the password, open or close SSH login, open or close SSH password login, and delete this account. `root` cannot be deleted. The saved login cannot be deleted or closed for SSH until the alias is switched to another user. Opening root SSH login uses keys only. Allowing SSH password login is weaker than key login and is never the recommended default.
 
@@ -86,6 +86,7 @@ Do not start on the server first. Do not turn off passwords before key login wor
 - `lib/manage.sh` — manage a saved server
 - `lib/audit.sh` — SSH access audit
 - `lib/accounts.sh` — server accounts
+- `lib/packages.sh` — Ubuntu/Debian updates and package installs
 - `lib/server.sh` — repair menu on the VPS
 - `lib/menus.sh` — Connect, Setup, and Manage servers screens
 
@@ -129,6 +130,12 @@ To set a host up again, use **Manage servers** → **Remove a server and its key
 - Reopen password and root SSH restores the previous SSH settings. It does not put a removed key back into the root account.
 - Account passwords stay in place for `sudo` and the provider console.
 - **Manage accounts** opens one account at a time. If SSH login is already open, the menu offers to close it. The same is true for sudo, a locked password, and SSH password login. Opening root SSH login keeps it keys only. Allowing SSH password login is weaker than key login. Closing password SSH for every user removes those allows.
+- **Updates and packages** currently supports Ubuntu and Debian only. Other systems are detected and refused.
+- **Install updates now** applies pending package updates. After that, the program checks `/var/run/reboot-required` and asks before rebooting. It does not reboot by itself.
+- The recommended update action installs pending updates and turns on security auto-updates. Automatic reboot stays off unless you choose the careful auto-reboot item.
+- Security auto-updates use `unattended-upgrades`. Kernel updates still need a later reboot unless you enabled automatic reboot.
+- **UFW** allows the current SSH port first, then asks whether to allow ports 80 and 443, then enables the firewall. Keep the provider console available.
+- Adding a user to the `docker` group is optional. That group is almost the same as root access.
 - SSH Agent is out of scope for this version.
 
 ## License

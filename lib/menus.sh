@@ -97,7 +97,7 @@ setup_entry() {
 
 servers_menu() {
   while :; do
-    page "Manage servers" "Saved servers, accounts, hardening, logs, monitor, and audit."
+    page "Manage servers" "Saved servers, accounts, hardening, logs, monitor, updates, and audit."
     show_menu_error
     menu_item 1 "Manage a saved server" default
     menu_item 2 "Show saved servers"
