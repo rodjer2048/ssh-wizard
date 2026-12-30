@@ -1212,6 +1212,7 @@ manage_server_menu() {
       2)
         step "Edit this saved server"
         edit_saved_alias "$_msm_alias"
+        [ -n "${EDITED_ALIAS-}" ] && _msm_alias="$EDITED_ALIAS"
         ;;
       3) manage_users_menu "$_msm_alias" ;;
       4) manage_ssh_menu "$_msm_alias" ;;

@@ -349,17 +349,71 @@ client_show_hosts() {
   pause
 }
 
+rename_managed_alias_keys() {
+  _rmak_old="$1"
+  _rmak_new="$2"
+  _rmak_identity="$3"
+  RENAMED_IDENTITY="$_rmak_identity"
+  _rmak_old_key="${SSH_DIR}/${_rmak_old}_key"
+  _rmak_new_key="${SSH_DIR}/${_rmak_new}_key"
+  _rmak_expanded="$(expand_identity_path "$_rmak_identity")"
+
+  [ "$_rmak_expanded" = "$_rmak_old_key" ] || return 0
+
+  if identity_used_by_other_alias "$_rmak_old" "$_rmak_old_key"; then
+    hint "Key files kept: ${_rmak_old}_key is used by another saved server."
+    return 0
+  fi
+  if [ -e "$_rmak_new_key" ] || [ -e "${_rmak_new_key}.pub" ]; then
+    warn "Key files kept: ${_rmak_new}_key already exists."
+    return 0
+  fi
+
+  if have_cmd ssh-add && [ -f "$_rmak_old_key" ]; then
+    ssh-add -d "$_rmak_old_key" >/dev/null 2>&1 || true
+  fi
+  if [ -e "$_rmak_old_key" ]; then
+    mv "$_rmak_old_key" "$_rmak_new_key"
+    chmod 600 "$_rmak_new_key"
+  fi
+  if [ -e "${_rmak_old_key}.pub" ]; then
+    mv "${_rmak_old_key}.pub" "${_rmak_new_key}.pub"
+    chmod 644 "${_rmak_new_key}.pub"
+  fi
+  RENAMED_IDENTITY="$_rmak_new_key"
+  ok "Renamed local key files to ${_rmak_new}_key."
+}
+
 edit_saved_alias() {
-  _alias="$1"
-  _old_host="$(config_value "$_alias" HostName)"
-  _old_user="$(config_value "$_alias" User)"
-  _old_port="$(alias_port "$_alias")"
-  _old_identity="$(config_value "$_alias" IdentityFile)"
+  _old_alias="$1"
+  _alias="$_old_alias"
+  EDITED_ALIAS="$_old_alias"
+  _old_host="$(config_value "$_old_alias" HostName)"
+  _old_user="$(config_value "$_old_alias" User)"
+  _old_port="$(alias_port "$_old_alias")"
+  _old_identity="$(config_value "$_old_alias" IdentityFile)"
+  _old_desc="$(alias_description "$_old_alias")"
+  [ -n "$_old_desc" ] || _old_desc="$_old_alias"
   _changed_login=0
 
-  show_alias_block "$_alias"
+  show_alias_block "$_old_alias"
   blank
   hint "Press Enter to keep the current value. Type 0 to go back."
+  while :; do
+    ask "Alias" "$_old_alias"
+    _new_alias="$REPLY"
+    is_back "$_new_alias" && { cancelled; return 0; }
+    [ -n "$_new_alias" ] || _new_alias="$_old_alias"
+    if ! valid_alias "$_new_alias"; then
+      warn "Use letters, digits, dot, _ or -."
+      continue
+    fi
+    if [ "$_new_alias" != "$_old_alias" ] && alias_exists "$_new_alias"; then
+      warn "This name is already saved."
+      continue
+    fi
+    break
+  done
   ask "HostName" "$_old_host"
   _host="$REPLY"
   is_back "$_host" && { cancelled; return 0; }
@@ -372,21 +426,36 @@ edit_saved_alias() {
   ask "IdentityFile" "$_old_identity"
   _identity="$REPLY"
   is_back "$_identity" && { cancelled; return 0; }
-  _desc="$(alias_description "$_alias")"
-  [ -n "$_desc" ] || _desc="$_alias"
-  ask "Description" "$_desc"
+  _desc_default="$_old_desc"
+  if [ "$_old_desc" = "$_old_alias" ]; then
+    _desc_default="$_new_alias"
+  fi
+  ask "Description" "$_desc_default"
   _desc="$REPLY"
   is_back "$_desc" && { cancelled; return 0; }
-  [ -n "$_desc" ] || _desc="$_alias"
+  [ -n "$_desc" ] || _desc="$_new_alias"
   [ -n "$_host" ] || _host="$_old_host"
   [ -n "$_user" ] || _user="$_old_user"
   [ -n "$_port" ] || _port="$_old_port"
   [ -n "$_identity" ] || _identity="$_old_identity"
+  _identity_for_login="$_identity"
+
+  if [ "$_new_alias" != "$_old_alias" ]; then
+    rename_managed_alias_keys "$_old_alias" "$_new_alias" "$_identity"
+    _identity="$RENAMED_IDENTITY"
+    remove_alias_block "$_old_alias"
+    _alias="$_new_alias"
+  fi
 
   write_alias_block "$_alias" "$_host" "$_user" "$_port" "$_identity" "$_desc"
-  ok "Updated Host ${_alias}."
+  EDITED_ALIAS="$_alias"
+  if [ "$_alias" != "$_old_alias" ]; then
+    ok "Renamed Host ${_old_alias} to ${_alias}."
+  else
+    ok "Updated Host ${_alias}."
+  fi
 
-  if [ "$_host" != "$_old_host" ] || [ "$_user" != "$_old_user" ] || [ "$_port" != "$_old_port" ] || [ "$_identity" != "$_old_identity" ]; then
+  if [ "$_host" != "$_old_host" ] || [ "$_user" != "$_old_user" ] || [ "$_port" != "$_old_port" ] || [ "$_identity_for_login" != "$_old_identity" ]; then
     _changed_login=1
   fi
   if [ "$_changed_login" -eq 1 ]; then
