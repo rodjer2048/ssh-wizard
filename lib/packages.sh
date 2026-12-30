@@ -544,14 +544,39 @@ EOF
 
 packages_basic_status() {
   _pbs_alias="$1"
-  if ! packages_capture "$_pbs_alias" <<'EOF'
-for pkg in git vim htop tmux curl ca-certificates; do
-  if dpkg -s "$pkg" >/dev/null 2>&1; then
-    printf 'PKG %s installed\n' "$pkg"
+  _pbs_user="$(config_value "$_pbs_alias" User)"
+  if ! packages_capture "$_pbs_alias" <<EOF
+user=$(shell_quote "$_pbs_user")
+for pkg in git vim python3-pip htop tmux curl ca-certificates zsh; do
+  if dpkg -s "\$pkg" >/dev/null 2>&1; then
+    printf 'PKG %s installed\n' "\$pkg"
   else
-    printf 'PKG %s missing\n' "$pkg"
+    printf 'PKG %s missing\n' "\$pkg"
   fi
 done
+home="\$(getent passwd "\$user" | awk -F: '{ print \$6 }')"
+shell="\$(getent passwd "\$user" | awk -F: '{ print \$7 }')"
+printf 'ZSH_HOME=%s\n' "\$home"
+printf 'ZSH_SHELL=%s\n' "\$shell"
+if [ -n "\$home" ] && [ -f "\$home/.zshrc" ] && grep -q '^# ssh-setup zsh' "\$home/.zshrc"; then
+  printf 'ZSH_CONFIG=ready\n'
+elif [ -n "\$home" ] && [ -f "\$home/.zshrc" ]; then
+  printf 'ZSH_CONFIG=kept\n'
+else
+  printf 'ZSH_CONFIG=missing\n'
+fi
+if [ -n "\$home" ] && [ -f "\$home/.vimrc" ] && grep -q '^" ssh-setup vim' "\$home/.vimrc"; then
+  printf 'VIM_CONFIG=ready\n'
+elif [ -n "\$home" ] && [ -f "\$home/.vimrc" ]; then
+  printf 'VIM_CONFIG=kept\n'
+else
+  printf 'VIM_CONFIG=missing\n'
+fi
+if [ -f /usr/local/share/zsh/plugins/zsh-vi-mode/zsh-vi-mode.plugin.zsh ]; then
+  printf 'ZSH_VIMODE=yes\n'
+else
+  printf 'ZSH_VIMODE=no\n'
+fi
 EOF
   then
     return 1
@@ -582,12 +607,14 @@ packages_install_basic_list() {
 packages_install_basic_all() {
   _piba_alias="$1"
   step "Install all basic packages"
-  hint "git, vim, htop, tmux, curl, ca-certificates"
+  hint "git, vim, pip, htop, tmux, curl, ca-certificates, zsh with vi-mode"
   if ! ask_yn "Install all basic packages on ${_piba_alias}?" "y"; then
     cancelled
     return 0
   fi
-  packages_install_basic_list "$_piba_alias" git vim htop tmux curl ca-certificates
+  packages_install_basic_list "$_piba_alias" git vim python3-pip python3-venv htop tmux curl ca-certificates
+  packages_setup_vim "$_piba_alias" || true
+  packages_setup_zsh "$_piba_alias" || true
 }
 
 packages_basic_menu() {
@@ -599,38 +626,440 @@ packages_basic_menu() {
     show_menu_error
     _pbm_status="$(packages_basic_status "$_pbm_alias" || true)"
     menu_item 1 "git  ($(packages_basic_state "$_pbm_status" git))"
-    menu_item 2 "vim  ($(packages_basic_state "$_pbm_status" vim))"
-    menu_item 3 "htop  ($(packages_basic_state "$_pbm_status" htop))"
-    menu_item 4 "tmux  ($(packages_basic_state "$_pbm_status" tmux))"
-    menu_item 5 "curl  ($(packages_basic_state "$_pbm_status" curl))"
-    menu_item 6 "ca-certificates  ($(packages_basic_state "$_pbm_status" ca-certificates))"
-    menu_item 7 "Install all basic packages" default
+    menu_item 2 "vim  ($(packages_vim_state "$_pbm_status"))"
+    menu_item 3 "pip  ($(packages_basic_state "$_pbm_status" python3-pip))"
+    menu_item 4 "htop  ($(packages_basic_state "$_pbm_status" htop))"
+    menu_item 5 "tmux  ($(packages_basic_state "$_pbm_status" tmux))"
+    menu_item 6 "curl  ($(packages_basic_state "$_pbm_status" curl))"
+    menu_item 7 "ca-certificates  ($(packages_basic_state "$_pbm_status" ca-certificates))"
+    menu_item 8 "zsh with vi-mode  ($(packages_zsh_state "$_pbm_status"))"
+    menu_item 9 "Install all basic packages" default
     menu_back
     menu_help
-    ask "Select" "7"
+    ask "Select" "9"
     case "$REPLY" in
       1) packages_install_named "$_pbm_alias" git git || true; pause ;;
-      2) packages_install_named "$_pbm_alias" vim vim || true; pause ;;
-      3) packages_install_named "$_pbm_alias" htop htop || true; pause ;;
-      4) packages_install_named "$_pbm_alias" tmux tmux || true; pause ;;
-      5) packages_install_named "$_pbm_alias" curl curl || true; pause ;;
-      6) packages_install_named "$_pbm_alias" ca-certificates ca-certificates || true; pause ;;
-      7) packages_install_basic_all "$_pbm_alias" || true; pause ;;
+      2) packages_install_vim "$_pbm_alias" || true; pause ;;
+      3) packages_install_pip "$_pbm_alias" || true; pause ;;
+      4) packages_install_named "$_pbm_alias" htop htop || true; pause ;;
+      5) packages_install_named "$_pbm_alias" tmux tmux || true; pause ;;
+      6) packages_install_named "$_pbm_alias" curl curl || true; pause ;;
+      7) packages_install_named "$_pbm_alias" ca-certificates ca-certificates || true; pause ;;
+      8) packages_install_zsh "$_pbm_alias" || true; pause ;;
+      9) packages_install_basic_all "$_pbm_alias" || true; pause ;;
       0) UI_READY_CLEAR=1; return 0 ;;
       *) unknown ;;
     esac
   done
 }
 
-packages_install_kitty() {
-  _pik_alias="$1"
-  step "Install kitty"
-  hint "kitty is a desktop terminal. On a server without a graphical desktop it is usually unused."
-  if ! ask_yn "Install kitty on ${_pik_alias}?" "n"; then
+packages_vim_state() {
+  _pvs_raw="$1"
+  _pvs_pkg="$(packages_basic_state "$_pvs_raw" vim)"
+  _pvs_config="$(packages_value "$_pvs_raw" VIM_CONFIG)"
+  if [ "$_pvs_pkg" != "installed" ]; then
+    printf 'missing'
+    return 0
+  fi
+  if [ "$_pvs_config" = "ready" ]; then
+    printf 'ready'
+    return 0
+  fi
+  printf 'installed'
+}
+
+packages_setup_vim() {
+  _psv_alias="$1"
+  _psv_user="$(config_value "$_psv_alias" User)"
+  _psv_config=""
+
+  if [ -z "$_psv_user" ]; then
+    bad "The saved connection has no login user."
+    return 1
+  fi
+
+  info "Writing a minimal vim config for ${_psv_user}..."
+  if ! remote_root_stdin "$_psv_alias" <<EOF
+user=$(shell_quote "$_psv_user")
+home="\$(getent passwd "\$user" | awk -F: '{ print \$6 }')"
+if [ -z "\$home" ] || [ ! -d "\$home" ]; then
+  echo "Home directory for \$user was not found." >&2
+  exit 1
+fi
+if [ -f "\$home/.vimrc" ]; then
+  if grep -q '^" ssh-setup vim' "\$home/.vimrc"; then
+    printf 'VIMRC=ready\n'
+  else
+    printf 'VIMRC=kept\n'
+  fi
+  exit 0
+fi
+cat > "\$home/.vimrc" <<'VIMRC'
+" ssh-setup vim
+" Minimal visual and editing defaults for a server.
+
+set nocompatible
+syntax enable
+filetype plugin indent on
+
+set background=dark
+if &t_Co < 256
+  set t_Co=256
+endif
+silent! colorscheme desert
+
+set number
+set ruler
+set laststatus=2
+set showcmd
+set showmode
+set cursorline
+set showmatch
+set wildmenu
+set scrolloff=4
+
+set hlsearch
+set incsearch
+set ignorecase
+set smartcase
+
+set tabstop=4
+set shiftwidth=4
+set softtabstop=4
+set expandtab
+set autoindent
+set smartindent
+
+set backspace=indent,eol,start
+set hidden
+set history=1000
+
+" Keep mouse off so terminal copy still works without Shift.
+set mouse=
+
+nnoremap <silent> <Esc> :nohlsearch<CR><Esc>
+VIMRC
+chown "\$user" "\$home/.vimrc"
+chmod 644 "\$home/.vimrc"
+printf 'VIMRC=written\n'
+EOF
+  then
+    bad "Could not write a vim config for ${_psv_user}."
+    return 1
+  fi
+
+  if packages_basic_status "$_psv_alias" >/dev/null; then
+    _psv_config="$(packages_value "$PACKAGES_OUT" VIM_CONFIG)"
+  fi
+  case "$_psv_config" in
+    ready) ok "vim config is ready for ${_psv_user}." ;;
+    kept)
+      warn "${_psv_user} already has a .vimrc. It was left unchanged."
+      ;;
+    *)
+      warn "vim is installed, but the config file was not written."
+      ;;
+  esac
+  return 0
+}
+
+packages_install_vim() {
+  _piv_alias="$1"
+  _piv_user="$(config_value "$_piv_alias" User)"
+
+  step "Install vim"
+  hint "This installs vim and, if needed, a small visual .vimrc for ${_piv_user}."
+  hint "An existing .vimrc is never overwritten."
+  if ! packages_install_named "$_piv_alias" vim vim; then
+    return 1
+  fi
+  packages_setup_vim "$_piv_alias"
+}
+
+packages_install_pip() {
+  _pip_alias="$1"
+
+  step "Install pip"
+  hint "This installs python3-pip and python3-venv."
+  hint "On current Ubuntu/Debian, project packages should go into a virtualenv."
+  if ! packages_install_named "$_pip_alias" python3-pip pip; then
+    return 1
+  fi
+  packages_install_named "$_pip_alias" python3-venv python3-venv || true
+}
+
+packages_zsh_state() {
+  _pzs_raw="$1"
+  _pzs_pkg="$(packages_basic_state "$_pzs_raw" zsh)"
+  _pzs_config="$(packages_value "$_pzs_raw" ZSH_CONFIG)"
+  _pzs_plugin="$(packages_value "$_pzs_raw" ZSH_VIMODE)"
+  if [ "$_pzs_pkg" != "installed" ]; then
+    printf 'missing'
+    return 0
+  fi
+  if [ "$_pzs_config" = "ready" ] && [ "$_pzs_plugin" = "yes" ]; then
+    printf 'ready'
+    return 0
+  fi
+  printf 'installed'
+}
+
+packages_setup_zsh() {
+  _psz_alias="$1"
+  _psz_user="$(config_value "$_psz_alias" User)"
+  _psz_shell=""
+  _psz_config=""
+
+  if [ -z "$_psz_user" ]; then
+    bad "The saved connection has no login user."
+    return 1
+  fi
+
+  info "Setting up zsh for ${_psz_user}..."
+  if ! remote_root_stdin "$_psz_alias" <<EOF
+export DEBIAN_FRONTEND=noninteractive
+export NEEDRESTART_MODE=a
+user=$(shell_quote "$_psz_user")
+plugin_dir=/usr/local/share/zsh/plugins/zsh-vi-mode
+plugin_tag=v0.14.0
+
+apt-get update
+apt-get -y install zsh git
+apt-get -y install zsh-autosuggestions zsh-syntax-highlighting || true
+
+if [ ! -f "\$plugin_dir/zsh-vi-mode.plugin.zsh" ]; then
+  rm -rf "\$plugin_dir"
+  mkdir -p /usr/local/share/zsh/plugins
+  git clone --depth 1 --branch "\$plugin_tag" https://github.com/jeffreytse/zsh-vi-mode.git "\$plugin_dir"
+fi
+if [ ! -f "\$plugin_dir/zsh-vi-mode.plugin.zsh" ]; then
+  echo 'Could not install zsh-vi-mode.' >&2
+  exit 1
+fi
+
+home="\$(getent passwd "\$user" | awk -F: '{ print \$6 }')"
+if [ -z "\$home" ] || [ ! -d "\$home" ]; then
+  echo "Home directory for \$user was not found." >&2
+  exit 1
+fi
+
+if [ -f "\$home/.zshrc" ]; then
+  if grep -q '^# ssh-setup zsh' "\$home/.zshrc"; then
+    printf 'ZSHRC=ready\n'
+  else
+    printf 'ZSHRC=kept\n'
+  fi
+else
+  cat > "\$home/.zshrc" <<'ZSHRC'
+# ssh-setup zsh
+# Minimal interactive config: history, completion, prompt, vi-mode.
+
+HISTFILE="\$HOME/.zsh_history"
+HISTSIZE=10000
+SAVEHIST=10000
+setopt APPEND_HISTORY SHARE_HISTORY HIST_IGNORE_DUPS HIST_IGNORE_SPACE
+setopt AUTO_CD INTERACTIVE_COMMENTS EXTENDED_GLOB
+
+autoload -Uz colors && colors
+autoload -Uz compinit && compinit
+zstyle ':completion:*' menu select
+zstyle ':completion:*' matcher-list 'm:{a-zA-Z}={A-Za-z}'
+zstyle ':completion:*' list-colors ''
+
+PROMPT='%F{green}%n@%m%f:%F{blue}%~%f %# '
+RPROMPT='%F{yellow}%D{%H:%M}%f'
+
+if [ -f /usr/local/share/zsh/plugins/zsh-vi-mode/zsh-vi-mode.plugin.zsh ]; then
+  source /usr/local/share/zsh/plugins/zsh-vi-mode/zsh-vi-mode.plugin.zsh
+fi
+
+zvm_after_init() {
+  if [ -f /usr/share/zsh-autosuggestions/zsh-autosuggestions.zsh ]; then
+    source /usr/share/zsh-autosuggestions/zsh-autosuggestions.zsh
+  fi
+  if [ -f /usr/share/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh ]; then
+    source /usr/share/zsh-syntax-highlighting/zsh-syntax-highlighting.zsh
+  fi
+}
+ZSHRC
+  chown "\$user" "\$home/.zshrc"
+  chmod 644 "\$home/.zshrc"
+  printf 'ZSHRC=written\n'
+fi
+
+if ! grep -qx '/usr/bin/zsh' /etc/shells 2>/dev/null; then
+  printf '/usr/bin/zsh\n' >> /etc/shells
+fi
+printf 'ZSH_SHELL=%s\n' "\$(getent passwd "\$user" | awk -F: '{ print \$7 }')"
+EOF
+  then
+    bad "Could not set up zsh for ${_psz_user}."
+    hint "The server needs network access to install packages and download zsh-vi-mode."
+    return 1
+  fi
+
+  if packages_basic_status "$_psz_alias" >/dev/null; then
+    _psz_config="$(packages_value "$PACKAGES_OUT" ZSH_CONFIG)"
+    _psz_shell="$(packages_value "$PACKAGES_OUT" ZSH_SHELL)"
+  fi
+
+  case "$_psz_config" in
+    ready) ok "zsh config is ready for ${_psz_user}." ;;
+    kept)
+      warn "${_psz_user} already has a .zshrc. It was left unchanged."
+      hint "Add zsh-vi-mode to that file if you want the vi keys there."
+      ;;
+    *)
+      warn "zsh is installed, but the config file was not written."
+      ;;
+  esac
+  if [ "$_psz_shell" = "/usr/bin/zsh" ] || [ "$_psz_shell" = "/bin/zsh" ]; then
+    ok "${_psz_user} already uses zsh as the login shell."
+  elif ask_yn "Make zsh the login shell for ${_psz_user}?" "y"; then
+    if remote_root_stdin "$_psz_alias" <<EOF
+user=$(shell_quote "$_psz_user")
+usermod -s /usr/bin/zsh "\$user"
+EOF
+    then
+      ok "Login shell for ${_psz_user} is now zsh."
+      hint "Open a new SSH session to use it."
+    else
+      bad "Could not change the login shell for ${_psz_user}."
+      return 1
+    fi
+  else
+    hint "The login shell was left unchanged. Start zsh with: zsh"
+  fi
+
+  if [ "$_psz_config" = "ready" ]; then
+    hint "In zsh, Esc enters vi command mode. i returns to insert mode."
+  fi
+  return 0
+}
+
+packages_install_zsh() {
+  _piz_alias="$1"
+  _piz_user="$(config_value "$_piz_alias" User)"
+
+  step "Set up zsh"
+  hint "This installs zsh, a small prompt, and zsh-vi-mode for ${_piz_user}."
+  hint "An existing .zshrc is never overwritten."
+  if ! ask_yn "Set up zsh for ${_piz_user} on ${_piz_alias}?" "y"; then
     cancelled
     return 0
   fi
-  packages_install_named "$_pik_alias" kitty kitty || true
+  packages_setup_zsh "$_piz_alias"
+}
+
+packages_install_kitty_terminfo() {
+  _pikt_alias="$1"
+  step "Install kitty-terminfo"
+  hint "This installs the xterm-kitty terminal description."
+  hint "It does not install the kitty desktop terminal."
+  hint "Use it when you SSH to this server from the kitty terminal."
+  if ! ask_yn "Install kitty-terminfo on ${_pikt_alias}?" "n"; then
+    cancelled
+    return 0
+  fi
+  packages_install_named "$_pikt_alias" kitty-terminfo kitty-terminfo || true
+}
+
+packages_node_status() {
+  _pns_alias="$1"
+  if ! packages_capture "$_pns_alias" <<'EOF'
+if command -v node >/dev/null 2>&1; then
+  printf 'NODE=%s\n' "$(node -v 2>/dev/null || true)"
+elif command -v nodejs >/dev/null 2>&1; then
+  printf 'NODE=%s\n' "$(nodejs -v 2>/dev/null || true)"
+else
+  printf 'NODE=\n'
+fi
+if command -v npm >/dev/null 2>&1; then
+  printf 'NPM=%s\n' "$(npm -v 2>/dev/null || true)"
+else
+  printf 'NPM=\n'
+fi
+EOF
+  then
+    return 1
+  fi
+  return 0
+}
+
+packages_install_nodejs() {
+  _pinode_alias="$1"
+  _pinode_ver=""
+  _pinode_npm=""
+
+  step "Install Node.js"
+  hint "This installs Node.js 24 LTS and npm from the NodeSource repository."
+  hint "The Ubuntu/Debian nodejs package is often too old for current apps."
+  if packages_node_status "$_pinode_alias"; then
+    _pinode_ver="$(packages_value "$PACKAGES_OUT" NODE)"
+    _pinode_npm="$(packages_value "$PACKAGES_OUT" NPM)"
+    if [ -n "$_pinode_ver" ]; then
+      kv "node" "$_pinode_ver"
+      [ -n "$_pinode_npm" ] && kv "npm" "$_pinode_npm"
+      ok "Node.js is already installed."
+      if ! ask_yn "Install or refresh Node.js 24 LTS anyway?" "n"; then
+        return 0
+      fi
+    elif ! ask_yn "Install Node.js 24 LTS on ${_pinode_alias}?" "y"; then
+      cancelled
+      return 0
+    fi
+  elif ! ask_yn "Install Node.js 24 LTS on ${_pinode_alias}?" "y"; then
+    cancelled
+    return 0
+  fi
+
+  info "Installing Node.js 24 LTS..."
+  if ! remote_root_stdin "$_pinode_alias" <<'EOF'
+export DEBIAN_FRONTEND=noninteractive
+export NEEDRESTART_MODE=a
+arch="$(dpkg --print-architecture)"
+case "$arch" in
+  amd64|arm64) ;;
+  *)
+    echo "NodeSource packages are available for amd64 and arm64 only." >&2
+    exit 1
+    ;;
+esac
+apt-get update
+apt-get -y install ca-certificates curl gnupg
+mkdir -p /usr/share/keyrings /etc/apt/sources.list.d /etc/apt/preferences.d
+curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key | gpg --dearmor --yes -o /usr/share/keyrings/nodesource.gpg
+chmod 644 /usr/share/keyrings/nodesource.gpg
+cat > /etc/apt/sources.list.d/nodesource.sources <<SOURCES
+Types: deb
+URIs: https://deb.nodesource.com/node_24.x
+Suites: nodistro
+Components: main
+Architectures: ${arch}
+Signed-By: /usr/share/keyrings/nodesource.gpg
+SOURCES
+cat > /etc/apt/preferences.d/nodejs <<'PIN'
+Package: nodejs
+Pin: origin deb.nodesource.com
+Pin-Priority: 600
+PIN
+apt-get update
+apt-get -y install nodejs
+node -v
+npm -v
+EOF
+  then
+    bad "Could not install Node.js."
+    return 1
+  fi
+  if packages_node_status "$_pinode_alias"; then
+    _pinode_ver="$(packages_value "$PACKAGES_OUT" NODE)"
+    _pinode_npm="$(packages_value "$PACKAGES_OUT" NPM)"
+    [ -n "$_pinode_ver" ] && kv "node" "$_pinode_ver"
+    [ -n "$_pinode_npm" ] && kv "npm" "$_pinode_npm"
+  fi
+  ok "Node.js is installed."
+  return 0
 }
 
 packages_compose_ready() {
@@ -815,17 +1244,19 @@ packages_install_menu() {
     page "Install packages  ${_pim_alias}" "${PACKAGES_OS_NAME}"
     show_menu_error
     menu_item 1 "Basic packages" default
-    menu_item 2 "kitty"
-    menu_item 3 "docker and docker compose"
-    menu_item 4 "ufw with basic config"
+    menu_item 2 "kitty-terminfo"
+    menu_item 3 "node.js"
+    menu_item 4 "docker and docker compose"
+    menu_item 5 "ufw with basic config"
     menu_back
     menu_help
     ask "Select" "1"
     case "$REPLY" in
       1) packages_basic_menu "$_pim_alias" ;;
-      2) packages_install_kitty "$_pim_alias"; pause ;;
-      3) packages_install_docker "$_pim_alias" || true; pause ;;
-      4) packages_enable_ufw "$_pim_alias" || true; pause ;;
+      2) packages_install_kitty_terminfo "$_pim_alias"; pause ;;
+      3) packages_install_nodejs "$_pim_alias" || true; pause ;;
+      4) packages_install_docker "$_pim_alias" || true; pause ;;
+      5) packages_enable_ufw "$_pim_alias" || true; pause ;;
       0) UI_READY_CLEAR=1; return 0 ;;
       *) unknown ;;
     esac

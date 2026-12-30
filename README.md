@@ -59,12 +59,12 @@ First-time setup always starts on this computer.
 8. It then asks two separate questions. The recommended answer on both is yes, and you can leave either one open.
    - **Close password SSH for every user, keys only?** Password SSH is closed for every user, including `ubuntu` or `debian`. Those accounts stay on the server. Their passwords still work on the provider Recovery Console.
    - **Close root SSH login?** Closing it is safer. Some provider Web Consoles, including DigitalOcean, sign in as root over SSH. If you keep root SSH, root can still sign in with a key and that Web Console can keep working. The Recovery Console does not need root SSH.
-9. The program then offers **Updates and packages** on Ubuntu and Debian. The recommended answer is yes for **Install updates and enable security auto-updates**. Automatic reboot stays off. Package installs, including basic packages, Docker with Compose, and UFW, are optional. The same actions stay available later in **Manage servers**.
+9. The program then offers **Updates and packages** on Ubuntu and Debian. The recommended answer is yes for **Install updates and enable security auto-updates**. Automatic reboot stays off. Package installs, including basic packages, zsh with vi-mode, kitty-terminfo, Node.js, Docker with Compose, and UFW, are optional. The same actions stay available later in **Manage servers**.
 10. The last setup step is an audit. Safe SSH results are green: the saved sudo user can sign in with a key, and password SSH is closed. Root SSH can be closed, or left open for keys only if you chose that. On Ubuntu and Debian the audit also shows pending updates, security updates, whether security auto-updates are enabled, and whether a reboot is required.
 
 If the saved login is still `root`, setup stops before closing passwords or root SSH. Create a user with sudo first. Updates and packages can still run as root.
 
-Later changes use **Manage servers** → **Manage a saved server**. You do not need to create the connection again. Inside that menu you can edit the saved alias, HostName, User, Port, key, and description. **Edit a saved server** can also rename the alias. If the local key files use the old alias name, they are renamed with it. **Users and keys**, **SSH access**, and **Test / Audit** group the account, hardening, and check actions. **Server monitor** shows live load, memory, disk, uptime, and time. It refreshes the same screen every 5 seconds until you press a key. **Updates and packages** is for Ubuntu and Debian: pending updates, security auto-updates, basic packages, Docker with Compose, and UFW.
+Later changes use **Manage servers** → **Manage a saved server**. You do not need to create the connection again. Inside that menu you can edit the saved alias, HostName, User, Port, key, and description. **Edit a saved server** can also rename the alias. If the local key files use the old alias name, they are renamed with it. **Users and keys**, **SSH access**, and **Test / Audit** group the account, hardening, and check actions. **Server monitor** shows live load, memory, disk, uptime, and time. It refreshes the same screen every 5 seconds until you press a key. **Updates and packages** is for Ubuntu and Debian: pending updates, security auto-updates, basic packages, zsh with vi-mode, kitty-terminfo, Node.js, Docker with Compose, and UFW.
 
 **Manage accounts** first asks you to pick an account. The next screen shows that account and only the actions that fit it: change the password, grant or remove sudo, lock or unlock the password, open or close SSH login, open or close SSH password login, and delete this account. `root` cannot be deleted. The saved login cannot be deleted or closed for SSH until the alias is switched to another user. Opening root SSH login uses keys only. Allowing SSH password login is weaker than key login and is never the recommended default.
 
@@ -140,6 +140,11 @@ To set a host up again, use **Manage servers** → **Remove a server and its key
 - Security auto-updates use `unattended-upgrades`. Kernel updates still need a later reboot unless you enabled automatic reboot.
 - **UFW** allows the current SSH port first, then asks whether to allow ports 80 and 443, then enables the firewall. Keep the provider console available.
 - Adding a user to the `docker` group is optional. That group is almost the same as root access.
+- **vim** installs vim and writes a small visual `.vimrc` only when that file does not already exist. An existing `.vimrc` is left unchanged.
+- **pip** installs `python3-pip` and `python3-venv`. On current Ubuntu/Debian, project packages should go into a virtualenv.
+- **zsh with vi-mode** installs zsh for the saved login, writes a small `.zshrc` only when that file does not already exist, and can make zsh the login shell. An existing `.zshrc` is left unchanged.
+- **kitty-terminfo** installs the `xterm-kitty` terminal description. It does not install the kitty desktop terminal.
+- **Node.js** installs Node.js 24 LTS and npm from the NodeSource repository.
 - SSH Agent is out of scope for this version.
 
 ## License
