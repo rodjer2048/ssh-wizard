@@ -221,12 +221,17 @@ EOF
     hint "Removing it is the recommended choice after the new sudo login works."
   fi
 
+  packages_audit_status "$_aa_alias"
+
   blank
   if [ "$_aa_unsafe" -eq 0 ]; then
     if root_login_keys_only "${AUDIT_ROOT_LOGIN:-}"; then
       ok "Audit result: sudo key login works and password SSH is closed. Root SSH stays open for keys only."
     else
       ok "Audit result: sudo key login works, password SSH is closed, root SSH is closed."
+    fi
+    if [ "${AUDIT_UPDATES_ATTENTION:-0}" -eq 1 ]; then
+      warn "Updates or security auto-updates still need attention."
     fi
     return 0
   fi

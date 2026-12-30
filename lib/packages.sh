@@ -633,19 +633,85 @@ packages_install_kitty() {
   packages_install_named "$_pik_alias" kitty kitty || true
 }
 
+packages_compose_ready() {
+  _pcr_alias="$1"
+  client_ssh "$_pcr_alias" "docker compose version >/dev/null 2>&1 || command -v docker-compose >/dev/null 2>&1"
+}
+
+packages_ensure_compose() {
+  _pec_alias="$1"
+
+  if packages_compose_ready "$_pec_alias"; then
+    ok "Docker Compose is already available."
+    return 0
+  fi
+  if remote_root_stdin "$_pec_alias" <<'EOF' >/dev/null
+docker compose version >/dev/null 2>&1 || command -v docker-compose >/dev/null 2>&1
+EOF
+  then
+    ok "Docker Compose is already available."
+    return 0
+  fi
+
+  info "Installing Docker Compose..."
+  if ! remote_root_stdin "$_pec_alias" <<'EOF'
+export DEBIAN_FRONTEND=noninteractive
+export NEEDRESTART_MODE=a
+apt-get update
+if apt-cache show docker-compose-v2 >/dev/null 2>&1; then
+  apt-get -y install docker-compose-v2
+elif apt-cache show docker-compose-plugin >/dev/null 2>&1; then
+  apt-get -y install docker-compose-plugin
+elif apt-cache show docker-compose >/dev/null 2>&1; then
+  apt-get -y install docker-compose
+else
+  exit 1
+fi
+EOF
+  then
+    bad "Could not install Docker Compose."
+    return 1
+  fi
+  if packages_compose_ready "$_pec_alias"; then
+    ok "Docker Compose is available."
+    return 0
+  fi
+  if remote_root_stdin "$_pec_alias" <<'EOF' >/dev/null
+docker compose version >/dev/null 2>&1 || command -v docker-compose >/dev/null 2>&1
+EOF
+  then
+    ok "Docker Compose is available."
+    return 0
+  fi
+  warn "The Compose package was installed, but the compose command is not ready yet."
+  return 1
+}
+
 packages_install_docker() {
   _pid_alias="$1"
   _pid_user="$(config_value "$_pid_alias" User)"
+  _pid_have_docker=0
+  _pid_have_compose=0
 
-  step "Install docker"
-  hint "This installs the Ubuntu/Debian docker.io package and starts the service."
+  step "Install docker and docker compose"
+  hint "This installs the Ubuntu/Debian docker.io package, Docker Compose, and starts the service."
   if client_ssh "$_pid_alias" "command -v docker >/dev/null 2>&1"; then
+    _pid_have_docker=1
     ok "Docker is already installed."
-  else
-    if ! ask_yn "Install docker on ${_pid_alias}?" "y"; then
+  fi
+  if packages_compose_ready "$_pid_alias"; then
+    _pid_have_compose=1
+    ok "Docker Compose is already available."
+  fi
+
+  if [ "$_pid_have_docker" -eq 0 ] || [ "$_pid_have_compose" -eq 0 ]; then
+    if ! ask_yn "Install docker and docker compose on ${_pid_alias}?" "y"; then
       cancelled
       return 0
     fi
+  fi
+
+  if [ "$_pid_have_docker" -eq 0 ]; then
     if ! packages_install_named "$_pid_alias" docker.io docker; then
       return 1
     fi
@@ -661,6 +727,8 @@ EOF
   else
     ok "Docker service is enabled."
   fi
+
+  packages_ensure_compose "$_pid_alias" || return 1
 
   if [ -n "$_pid_user" ] && [ "$_pid_user" != "root" ]; then
     warn "The docker group is almost the same as root access."
@@ -679,76 +747,6 @@ EOF
     fi
   fi
   return 0
-}
-
-packages_compose_ready() {
-  _pcr_alias="$1"
-  client_ssh "$_pcr_alias" "docker compose version >/dev/null 2>&1 || command -v docker-compose >/dev/null 2>&1"
-}
-
-packages_install_compose() {
-  _pic_alias="$1"
-
-  step "Install docker compose"
-  if ! client_ssh "$_pic_alias" "command -v docker >/dev/null 2>&1"; then
-    warn "Docker is not installed yet."
-    if ask_yn "Install docker first?" "y"; then
-      packages_install_docker "$_pic_alias" || return 1
-    else
-      return 1
-    fi
-    if ! client_ssh "$_pic_alias" "command -v docker >/dev/null 2>&1"; then
-      warn "Docker is still not installed."
-      return 1
-    fi
-  fi
-  if packages_compose_ready "$_pic_alias"; then
-    ok "Docker Compose is already available."
-    return 0
-  fi
-  if remote_root_stdin "$_pic_alias" <<'EOF' >/dev/null
-docker compose version >/dev/null 2>&1 || command -v docker-compose >/dev/null 2>&1
-EOF
-  then
-    ok "Docker Compose is already available."
-    return 0
-  fi
-  if ! ask_yn "Install docker compose on ${_pic_alias}?" "y"; then
-    cancelled
-    return 0
-  fi
-  info "Installing Docker Compose..."
-  if ! remote_root_stdin "$_pic_alias" <<'EOF'
-export DEBIAN_FRONTEND=noninteractive
-export NEEDRESTART_MODE=a
-apt-get update
-if apt-cache show docker-compose-v2 >/dev/null 2>&1; then
-  apt-get -y install docker-compose-v2
-elif apt-cache show docker-compose-plugin >/dev/null 2>&1; then
-  apt-get -y install docker-compose-plugin
-elif apt-cache show docker-compose >/dev/null 2>&1; then
-  apt-get -y install docker-compose
-else
-  exit 1
-fi
-EOF
-  then
-    bad "Could not install Docker Compose."
-    return 1
-  fi
-  if packages_compose_ready "$_pic_alias"; then
-    ok "Docker Compose is available."
-    return 0
-  fi
-  if remote_root_stdin "$_pic_alias" <<'EOF' >/dev/null
-docker compose version >/dev/null 2>&1 || command -v docker-compose >/dev/null 2>&1
-EOF
-  then
-    ok "Docker Compose is available."
-    return 0
-  fi
-  warn "The Compose package was installed, but the compose command is not ready yet."
-  return 1
 }
 
 packages_enable_ufw() {
@@ -818,9 +816,8 @@ packages_install_menu() {
     show_menu_error
     menu_item 1 "Basic packages" default
     menu_item 2 "kitty"
-    menu_item 3 "docker"
-    menu_item 4 "docker compose"
-    menu_item 5 "ufw with basic config"
+    menu_item 3 "docker and docker compose"
+    menu_item 4 "ufw with basic config"
     menu_back
     menu_help
     ask "Select" "1"
@@ -828,8 +825,7 @@ packages_install_menu() {
       1) packages_basic_menu "$_pim_alias" ;;
       2) packages_install_kitty "$_pim_alias"; pause ;;
       3) packages_install_docker "$_pim_alias" || true; pause ;;
-      4) packages_install_compose "$_pim_alias" || true; pause ;;
-      5) packages_enable_ufw "$_pim_alias" || true; pause ;;
+      4) packages_enable_ufw "$_pim_alias" || true; pause ;;
       0) UI_READY_CLEAR=1; return 0 ;;
       *) unknown ;;
     esac
@@ -867,6 +863,159 @@ packages_updates_menu() {
       *) unknown ;;
     esac
   done
+}
+
+packages_audit_status() {
+  _pas_alias="$1"
+  AUDIT_UPDATES_ATTENTION=0
+
+  section "Updates"
+  if ! packages_detect "$_pas_alias"; then
+    warn "Could not read update status."
+    AUDIT_UPDATES_ATTENTION=1
+    return 0
+  fi
+  kv "Server" "$PACKAGES_OS_NAME"
+  if [ "$PACKAGES_OS_APT" != "yes" ] || ! packages_supported_id "$PACKAGES_OS_ID" "$PACKAGES_OS_LIKE"; then
+    hint "Update checks are available for Ubuntu and Debian only."
+    return 0
+  fi
+
+  info "Refreshing package lists on the server."
+  if ! packages_capture "$_pas_alias" <<'EOF'
+export DEBIAN_FRONTEND=noninteractive
+export NEEDRESTART_MODE=a
+if apt-get update -qq; then
+  echo 'UPDATE=ok'
+  count="$(apt-get -s -o Debug::NoLocking=1 upgrade 2>/dev/null | awk '/^Inst / { n++ } END { print n+0 }')"
+  printf 'COUNT=%s\n' "$count"
+  if [ -x /usr/lib/update-notifier/apt-check ]; then
+    check="$(/usr/lib/update-notifier/apt-check 2>&1 || true)"
+    printf 'APT_CHECK=%s\n' "$check"
+  fi
+else
+  echo 'UPDATE=fail'
+  printf 'COUNT=\n'
+  printf 'APT_CHECK=\n'
+fi
+if [ -f /var/run/reboot-required ]; then
+  printf 'REBOOT=yes\n'
+else
+  printf 'REBOOT=no\n'
+fi
+if [ -f /var/run/reboot-required.pkgs ]; then
+  pkgs="$(tr '\n' ' ' < /var/run/reboot-required.pkgs | sed 's/[[:space:]]*$//')"
+  printf 'REBOOT_PKGS=%s\n' "$pkgs"
+else
+  printf 'REBOOT_PKGS=\n'
+fi
+installed=no
+if dpkg -s unattended-upgrades >/dev/null 2>&1; then
+  installed=yes
+fi
+printf 'INSTALLED=%s\n' "$installed"
+lists="$(apt-config dump 2>/dev/null | awk -F\" '/APT::Periodic::Update-Package-Lists/ { print $2; exit }')"
+auto="$(apt-config dump 2>/dev/null | awk -F\" '/APT::Periodic::Unattended-Upgrade/ { print $2; exit }')"
+reboot_auto="$(apt-config dump 2>/dev/null | awk -F\" '/Unattended-Upgrade::Automatic-Reboot / { print $2; exit }')"
+printf 'LISTS=%s\n' "${lists:-0}"
+printf 'AUTO=%s\n' "${auto:-0}"
+printf 'REBOOT_AUTO=%s\n' "${reboot_auto:-false}"
+EOF
+  then
+    warn "Could not read update status."
+    AUDIT_UPDATES_ATTENTION=1
+    return 0
+  fi
+
+  if [ "$(packages_value "$PACKAGES_OUT" UPDATE)" != "ok" ]; then
+    warn "Could not refresh pending updates."
+    AUDIT_UPDATES_ATTENTION=1
+  else
+    _pas_count="$(packages_value "$PACKAGES_OUT" COUNT)"
+    case "$_pas_count" in
+      ''|*[!0-9]*) _pas_count=0 ;;
+    esac
+    if [ "$_pas_count" -eq 0 ]; then
+      ok "No pending package updates."
+    elif [ "$_pas_count" -eq 1 ]; then
+      warn "1 package can be updated."
+      AUDIT_UPDATES_ATTENTION=1
+    else
+      warn "${_pas_count} packages can be updated."
+      AUDIT_UPDATES_ATTENTION=1
+    fi
+    _pas_check="$(packages_value "$PACKAGES_OUT" APT_CHECK)"
+    if [ -n "$_pas_check" ]; then
+      _pas_sec="$(printf '%s' "$_pas_check" | awk -F';' '{ print $2 }')"
+      case "$_pas_sec" in
+        ''|*[!0-9]*) ;;
+        0) ok "No security updates are waiting." ;;
+        1)
+          warn "1 security update is waiting."
+          AUDIT_UPDATES_ATTENTION=1
+          ;;
+        *)
+          warn "${_pas_sec} security updates are waiting."
+          AUDIT_UPDATES_ATTENTION=1
+          ;;
+      esac
+    fi
+  fi
+
+  if [ "$(packages_value "$PACKAGES_OUT" INSTALLED)" = "yes" ] &&
+     [ "$(packages_value "$PACKAGES_OUT" AUTO)" = "1" ] &&
+     [ "$(packages_value "$PACKAGES_OUT" LISTS)" = "1" ]; then
+    ok "Security auto-updates are enabled."
+  else
+    warn "Security auto-updates are not enabled."
+    hint "Use Manage servers → Updates and packages to turn them on."
+    AUDIT_UPDATES_ATTENTION=1
+  fi
+
+  case "$(packages_value "$PACKAGES_OUT" REBOOT_AUTO)" in
+    true|True|1|yes)
+      warn "Automatic reboot after updates is enabled."
+      ;;
+    *)
+      ok "Automatic reboot is off."
+      ;;
+  esac
+
+  if [ "$(packages_value "$PACKAGES_OUT" REBOOT)" = "yes" ]; then
+    warn "A reboot is required before some updates take effect."
+    _pas_pkgs="$(packages_value "$PACKAGES_OUT" REBOOT_PKGS)"
+    [ -n "$_pas_pkgs" ] && kv "Packages" "$_pas_pkgs"
+    AUDIT_UPDATES_ATTENTION=1
+  else
+    ok "No reboot is required right now."
+  fi
+  return 0
+}
+
+setup_offer_packages() {
+  _sop_alias="$1"
+
+  step "Updates and packages  ${_sop_alias}"
+  hint "This step is optional. You can do the same later in Manage servers."
+  if ! packages_require_supported "$_sop_alias"; then
+    hint "Skip this step if the server is not Ubuntu or Debian."
+    return 0
+  fi
+
+  kv "Server" "$PACKAGES_OS_NAME"
+  hint "The recommended action installs pending updates and turns on security auto-updates."
+  hint "Automatic reboot stays off. If a reboot is needed, this program will ask."
+  if ask_yn "Install updates and enable security auto-updates?" "y"; then
+    packages_recommended "$_sop_alias"
+  fi
+
+  blank
+  hint "Packages can wait. UFW can close SSH if the saved port is wrong."
+  hint "Other update actions stay in Manage servers."
+  if ask_yn "Install packages now?" "n"; then
+    packages_install_menu "$_sop_alias"
+  fi
+  return 0
 }
 
 manage_packages_menu() {

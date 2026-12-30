@@ -804,6 +804,7 @@ setup_guided_flow() {
       "This connection still logs in as root." \
       "Create a separate user with sudo first, otherwise you can lose access to the VPS." \
       "Password login and root SSH were left unchanged."
+    setup_offer_packages "$_sgf_alias"
     step "Final audit"
     audit_alias "$_sgf_alias" || true
     pause
@@ -826,6 +827,8 @@ setup_guided_flow() {
       warn "The chosen SSH policy was not kept as a finished setup."
     }
   fi
+
+  setup_offer_packages "$_sgf_alias"
 
   step "Final audit"
   audit_alias "$_sgf_alias" || true
