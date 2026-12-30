@@ -97,13 +97,14 @@ setup_entry() {
 
 servers_menu() {
   while :; do
-    page "Manage servers" "Saved servers, accounts, hardening, logs, monitor, updates, and audit."
+    page "Manage servers" "Saved servers, accounts, hardening, logs, monitor, updates, audit, and local keys."
     show_menu_error
     menu_item 1 "Manage a saved server" default
     menu_item 2 "Show saved servers"
     menu_item 3 "Edit a saved server"
     menu_item 4 "Remove a server and its keys"
     menu_item 5 "Audit SSH access"
+    menu_item 6 "Manage local keys"
     menu_back
     menu_help
     ask "Select" "1"
@@ -113,6 +114,7 @@ servers_menu() {
       3) client_edit_host ;;
       4) client_remove_host ;;
       5) client_audit_menu ;;
+      6) client_manage_keys ;;
       0) UI_READY_CLEAR=1; return 0 ;;
       *) unknown ;;
     esac

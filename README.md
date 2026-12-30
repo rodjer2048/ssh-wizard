@@ -16,7 +16,7 @@ The first screen is:
 
 1. **Connect** — pick a saved server by number and sign in
 2. **Setup** — keys, aliases, and first-time server hardening
-3. **Manage servers** — saved servers, accounts, hardening, logs, updates, and audit
+3. **Manage servers** — saved servers, accounts, hardening, logs, updates, audit, and local keys
 
 Quick connect, including a later shell alias or app launcher:
 
@@ -82,7 +82,7 @@ Do not start on the server first. Do not turn off passwords before key login wor
 - `lib/ui.sh` — menus and prompts
 - `lib/common.sh` — shared helpers
 - `lib/config.sh` — saved `Host` aliases
-- `lib/ssh.sh` — keys and login checks
+- `lib/ssh.sh` — keys, key-file management, and login checks
 - `lib/remote.sh` — sudo actions on a saved server
 - `lib/setup.sh` — first-time connection setup
 - `lib/manage.sh` — manage a saved server
@@ -119,11 +119,13 @@ To open SSH access again, use **Manage servers** → **Manage a saved server** �
 
 To set a host up again, use **Manage servers** → **Remove a server and its keys**. That deletes the alias and local key files that are not used by another alias. Then create the connection again and install the new public key on the server.
 
+**Manage local keys** can rename a key file and update every saved alias that uses it. It can also copy a private key to the clipboard after a warning. The private key is still not printed on the screen.
+
 ## Notes
 
 - Existing keys are never overwritten. Remove the host first if you need to recreate it.
 - If a saved server fingerprint no longer matches, the program explains that the VPS was likely rebuilt. It replaces the saved host key only after you confirm.
-- The private key is never printed.
+- The private key is never printed. Copying it to the clipboard is available in **Manage local keys** and needs confirmation.
 - Connection passwords are not stored; `ssh-copy-id` prompts when needed.
 - The new account password is for `sudo` and console login. After hardening, SSH accepts only the key.
 - Cloud users such as `ubuntu`, `debian`, or `ec2-user` are left on the server. Closing password SSH keeps the account for the provider Recovery Console.

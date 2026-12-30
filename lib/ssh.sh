@@ -714,3 +714,110 @@ finish_new_connection() {
   fi
   offer_configure_now "$_fnc_alias"
 }
+
+rename_private_key() {
+  _rpk_old="$1"
+  _rpk_dir="$(dirname "$_rpk_old")"
+  _rpk_base="$(basename "$_rpk_old")"
+  _rpk_aliases="$(aliases_using_identity "$_rpk_old" | tr '\n' ' ')"
+
+  step "Rename key file"
+  kv "Current file" "$(display_home_path "$_rpk_old")"
+  if [ -n "$_rpk_aliases" ]; then
+    kv "Used by" "$_rpk_aliases"
+    hint "Saved aliases will keep working. Their IdentityFile paths will be updated."
+  else
+    hint "This key is not used by a saved server."
+  fi
+  hint "Type 0 to go back."
+  ask "New file name" "$_rpk_base"
+  is_back "$REPLY" && { cancelled; return 1; }
+  _rpk_new_base="$REPLY"
+  valid_key_filename "$_rpk_new_base" || { warn "Use a file name with letters, digits, dot, _ or -."; return 1; }
+  if [ "$_rpk_new_base" = "$_rpk_base" ]; then
+    hint "The file name is unchanged."
+    return 0
+  fi
+
+  _rpk_new="${_rpk_dir}/${_rpk_new_base}"
+  if [ -e "$_rpk_new" ] || [ -e "${_rpk_new}.pub" ]; then
+    bad "A key with that name already exists. Existing keys are never overwritten."
+    return 1
+  fi
+
+  if have_cmd ssh-add; then
+    ssh-add -d "$_rpk_old" >/dev/null 2>&1 || true
+  fi
+  mv "$_rpk_old" "$_rpk_new"
+  chmod 600 "$_rpk_new"
+  if [ -f "${_rpk_old}.pub" ]; then
+    mv "${_rpk_old}.pub" "${_rpk_new}.pub"
+    chmod 644 "${_rpk_new}.pub"
+  fi
+  replace_identity_path "$_rpk_old" "$_rpk_new"
+  PICKED_KEY="$_rpk_new"
+  ok "Renamed key file to $(display_home_path "$_rpk_new")."
+  if [ -n "$_rpk_aliases" ]; then
+    ok "Updated saved aliases: ${_rpk_aliases}"
+  fi
+  return 0
+}
+
+copy_private_key_clipboard() {
+  _cpk_key="$1"
+  [ -f "$_cpk_key" ] || { warn "Key file not found."; return 1; }
+
+  warn_box \
+    "This copies the PRIVATE key." \
+    "Anyone with this key can sign in to servers that accept it." \
+    "Clipboard history and other apps may keep a copy."
+  if ! ask_yn "Copy the private key to the clipboard?" "n"; then
+    cancelled
+    return 0
+  fi
+  if copy_file_to_clipboard "$_cpk_key"; then
+    ok "The private key is copied to the clipboard."
+    warn "Paste it only where you intend to store this key. Clear the clipboard afterwards."
+  else
+    bad "Clipboard copy is not available."
+    hint "The private key was not printed."
+  fi
+  return 0
+}
+
+manage_one_key() {
+  _mok_key="$1"
+  while :; do
+    page "Manage key" "$(display_home_path "$_mok_key")"
+    show_menu_error
+    menu_item 1 "Rename this key file" default
+    menu_item 2 "Copy the private key to the clipboard"
+    menu_back
+    menu_help
+    ask "Select" "1"
+    case "$REPLY" in
+      1)
+        rename_private_key "$_mok_key" || true
+        [ -n "${PICKED_KEY-}" ] && [ -f "$PICKED_KEY" ] && _mok_key="$PICKED_KEY"
+        pause
+        ;;
+      2)
+        copy_private_key_clipboard "$_mok_key" || true
+        pause
+        ;;
+      0) UI_READY_CLEAR=1; return 0 ;;
+      *) unknown ;;
+    esac
+  done
+}
+
+client_manage_keys() {
+  while :; do
+    page "Manage local keys" "Rename a key file, or copy a private key to the clipboard."
+    show_menu_error
+    hint "Pick a key. Type 0 to go back."
+    blank
+    pick_private_key || return 0
+    manage_one_key "$PICKED_KEY"
+  done
+}

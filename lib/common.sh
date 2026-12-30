@@ -556,6 +556,21 @@ copy_to_clipboard() {
   return 1
 }
 
+copy_file_to_clipboard() {
+  _cftc_file="$1"
+  [ -f "$_cftc_file" ] || return 1
+  if have_cmd pbcopy; then
+    pbcopy < "$_cftc_file" && return 0
+  fi
+  if have_cmd wl-copy; then
+    wl-copy < "$_cftc_file" && return 0
+  fi
+  if have_cmd xclip; then
+    xclip -selection clipboard < "$_cftc_file" && return 0
+  fi
+  return 1
+}
+
 alias_pubkey() {
   _ap_alias="$1"
   _ap_key="$(expand_identity_path "$(config_value "$_ap_alias" IdentityFile)")"
@@ -616,6 +631,16 @@ display_home_path() {
 
 valid_alias() {
   printf '%s' "$1" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._-]*$'
+}
+
+valid_key_filename() {
+  _vkf_name="$1"
+  case "$_vkf_name" in
+    ''|*[!A-Za-z0-9._-]*|.*|*/*|*.pub|config|known_hosts|known_hosts.old|authorized_keys)
+      return 1
+      ;;
+  esac
+  return 0
 }
 
 valid_login() {

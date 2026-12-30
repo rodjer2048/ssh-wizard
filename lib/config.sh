@@ -136,7 +136,8 @@ show_alias_block() {
 expand_identity_path() {
   _eip_path="$1"
   case "$_eip_path" in
-    "~/"*) printf '%s/%s' "$HOME" "${_eip_path#~/}" ;;
+    "~/"*) printf '%s/%s' "$HOME" "${_eip_path#"~/"}" ;;
+    "~") printf '%s' "$HOME" ;;
     *) printf '%s' "$_eip_path" ;;
   esac
 }
@@ -197,6 +198,31 @@ identity_file_for_alias() {
   _ifa_key="$(expand_identity_path "$(config_value "$_ifa_alias" IdentityFile)")"
   [ -n "$_ifa_key" ] || _ifa_key="${SSH_DIR}/${_ifa_alias}_key"
   printf '%s' "$_ifa_key"
+}
+
+stored_identity_path() {
+  _sip_new="$1"
+  _sip_old_stored="$2"
+  case "$_sip_old_stored" in
+    "~/"*) display_home_path "$_sip_new" ;;
+    *) printf '%s' "$_sip_new" ;;
+  esac
+}
+
+replace_identity_path() {
+  _rip_old="$1"
+  _rip_new="$2"
+  _rip_old="$(expand_identity_path "$_rip_old")"
+  _rip_new="$(expand_identity_path "$_rip_new")"
+  for _rip_alias in $(aliases_using_identity "$_rip_old"); do
+    _rip_host="$(config_value "$_rip_alias" HostName)"
+    _rip_user="$(config_value "$_rip_alias" User)"
+    _rip_port="$(alias_port "$_rip_alias")"
+    _rip_stored="$(config_value "$_rip_alias" IdentityFile)"
+    _rip_desc="$(alias_description "$_rip_alias")"
+    [ -n "$_rip_desc" ] || _rip_desc="$_rip_alias"
+    write_alias_block "$_rip_alias" "$_rip_host" "$_rip_user" "$_rip_port" "$(stored_identity_path "$_rip_new" "$_rip_stored")" "$_rip_desc"
+  done
 }
 
 
